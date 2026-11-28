@@ -20,6 +20,11 @@ import {
   CANONICAL_MODES,
 } from "../../../lib/optimizer/plan-optimizer";
 import { getMockShops } from "../../../lib/optimizer/mock-data-provider";
+import {
+  isSupabaseOptimizerConfigured,
+  LiveInventoryDatabaseError,
+  loadLiveOptimizerContext,
+} from "../../../lib/optimizer/supabase-data-provider";
 
 
 const planItemSchema = z.object({
@@ -110,12 +115,48 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     options.modes = validated.modes;
   }
 
-  // 5. Load shops & execute optimizer
+  // 5. Load shops & inventory (live Supabase when configured; never silently fall back on DB error)
   try {
+    const useMockMode =
+      process.env.RXBRIDGE_USE_MOCK_OPTIMIZER === "true" ||
+      !isSupabaseOptimizerConfigured();
+
+    if (!useMockMode) {
+      const liveCtx = await loadLiveOptimizerContext(
+        planRequest,
+        options.modes ?? CANONICAL_MODES
+      );
+      const result: PlanResponse = optimizePharmacyPlans(
+        liveCtx.shops,
+        planRequest,
+        {
+          ...options,
+          dataProvider: liveCtx.dataProvider,
+        }
+      );
+      return NextResponse.json(
+        { ...result, data_source: "supabase_live" },
+        { status: 200 }
+      );
+    }
+
     const shops = getMockShops();
     const result: PlanResponse = optimizePharmacyPlans(shops, planRequest, options);
-    return NextResponse.json(result, { status: 200 });
+    return NextResponse.json(
+      { ...result, data_source: "simulated_mock" },
+      { status: 200 }
+    );
   } catch (error) {
+    if (error instanceof LiveInventoryDatabaseError) {
+      console.error("[POST /api/plans] Live Supabase inventory failure:", error.message);
+      return NextResponse.json(
+        {
+          error: "Failed to load live pharmacy inventory from database",
+          code: "DATABASE_UNAVAILABLE",
+        },
+        { status: 503 }
+      );
+    }
     console.error("[POST /api/plans] Internal optimizer failure:", error);
     return NextResponse.json(
       { error: "Failed to optimize pharmacy plans" },

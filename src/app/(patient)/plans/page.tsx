@@ -22,6 +22,7 @@ import React, {
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import type {
+  CreateReservationRequest,
   PlanRequest,
   PlanResponse,
   PharmacyPlan,
@@ -146,10 +147,21 @@ export default function PlansPage() {
   const noRequestFound =
     storedPlanRequest !== SERVER_SNAPSHOT && planRequest === null;
 
-  const [planResponse, setPlanResponse] = useState<PlanResponse | null>(null);
+  const [planResponse, setPlanResponse] = useState<(PlanResponse & { data_source?: string }) | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [activeMode, setActiveMode] = useState<PlanMode>("best_balanced");
+  const [isReserving, setIsReserving] = useState(false);
+  const [reserveResults, setReserveResults] = useState<
+    Array<{
+      shop_id: string;
+      shop_name: string;
+      ok: boolean;
+      reservation_id?: string;
+      error?: string;
+      requiresAuth?: boolean;
+    }>
+  >([]);
 
   const fetchPlans = useCallback(async (requestPayload: PlanRequest) => {
 
@@ -203,6 +215,93 @@ export default function PlansPage() {
       setErrorMessage(null);
       void fetchPlans(planRequest);
     }
+  };
+
+  const handleReservePlan = async (plan: PharmacyPlan) => {
+    if (!planRequest || isReserving) return;
+    setIsReserving(true);
+    setReserveResults([]);
+
+    const reqItemByMedId = new Map(
+      planRequest.items.map((it) => [it.medicine_id, it])
+    );
+
+    const stopResponses = await Promise.all(
+      plan.stops.map(async (stop) => {
+        const mappedItems: CreateReservationRequest["items"] = [];
+        for (const item of stop.items) {
+          const origReq = reqItemByMedId.get(item.requested_medicine_id);
+          const packs = item.pack_count ?? origReq?.calculated_packs;
+          if (
+            typeof packs !== "number" ||
+            !Number.isInteger(packs) ||
+            packs <= 0
+          ) {
+            return {
+              shop_id: stop.shop_id,
+              shop_name: stop.shop_name,
+              ok: false,
+              error: `Invalid calculated pack count for ${item.quoted_brand_name}. Please re-check quantity in Review.`,
+            };
+          }
+          const isNti = Boolean(origReq?.is_nti);
+          mappedItems.push({
+            requested_medicine_id: item.quoted_medicine_id,
+            allow_alternative: isNti
+              ? false
+              : Boolean(origReq?.allow_alternative ?? !item.is_alternative),
+            prescribed_quantity: item.quantity ?? origReq?.prescribed_quantity ?? null,
+            quantity_unit: item.quantity_unit ?? origReq?.quantity_unit ?? null,
+            calculated_packs: packs,
+            needs_pharmacist_verification:
+              item.needs_pharmacist_verification ??
+              origReq?.needs_pharmacist_verification ??
+              true,
+          });
+        }
+
+        const payload: CreateReservationRequest = {
+          shop_id: stop.shop_id,
+          prescription_id: planRequest.prescription_id ?? null,
+          plan_mode: plan.mode,
+          items: mappedItems,
+        };
+
+        try {
+          const res = await fetch("/api/reservations", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(payload),
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) {
+            return {
+              shop_id: stop.shop_id,
+              shop_name: stop.shop_name,
+              ok: false,
+              requiresAuth: res.status === 401,
+              error: data.error || `Reservation failed (HTTP ${res.status})`,
+            };
+          }
+          return {
+            shop_id: stop.shop_id,
+            shop_name: stop.shop_name,
+            ok: true,
+            reservation_id: data.reservation?.id as string | undefined,
+          };
+        } catch {
+          return {
+            shop_id: stop.shop_id,
+            shop_name: stop.shop_name,
+            ok: false,
+            error: "Network error submitting reservation.",
+          };
+        }
+      })
+    );
+
+    setReserveResults(stopResponses);
+    setIsReserving(false);
   };
 
 
@@ -288,12 +387,25 @@ export default function PlansPage() {
             )}
           </div>
 
-          {/* Simulated Disclaimer Banner */}
+          {/* Stock & Estimate Disclaimer Banner */}
           <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 flex items-start gap-2.5 text-xs text-slate-600">
             <Building2 className="h-4 w-4 text-slate-500 shrink-0 mt-0.5" />
             <div>
-              <span className="font-semibold text-slate-800">Simulated Pharmacy Inventory: </span>
-              Inventory availability and archetype pricing discounts are calculated using deterministic simulation models for Bhopal pharmacies.
+              {planResponse?.data_source === "supabase_live" ? (
+                <>
+                  <span className="font-semibold text-slate-800">
+                    Live Pharmacy Inventory Estimate (Not a Confirmed Reservation):{" "}
+                  </span>
+                  Prices and availability reflect verified pharmacy records, but stock is not held until you submit a reservation and the pharmacist approves it.
+                </>
+              ) : (
+                <>
+                  <span className="font-semibold text-slate-800">
+                    Simulated Pharmacy Inventory (Not a Confirmed Reservation):{" "}
+                  </span>
+                  Inventory availability and archetype pricing discounts are simulated estimates and do not represent a guaranteed stock commitment.
+                </>
+              )}
             </div>
           </div>
         </div>
@@ -426,7 +538,77 @@ export default function PlansPage() {
                       {MODE_CONFIG[activePlan.mode].description}
                     </p>
                   </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={isReserving}
+                      onClick={() => void handleReservePlan(activePlan)}
+                      className="inline-flex items-center gap-2 rounded-xl bg-emerald-600 px-4 py-2.5 text-xs font-bold text-white shadow-sm hover:bg-emerald-700 transition-colors cursor-pointer disabled:opacity-60"
+                    >
+                      {isReserving ? (
+                        <>
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          Submitting {activePlan.stops.length > 1 ? "Independent Reservations..." : "Reservation..."}
+                        </>
+                      ) : (
+                        <>
+                          <PackageCheck className="h-3.5 w-3.5" />
+                          {activePlan.stops.length > 1
+                            ? `Reserve Across ${activePlan.stops.length} Pharmacies`
+                            : "Reserve at Pharmacy"}
+                        </>
+                      )}
+                    </button>
+                    <Link
+                      href="/reservations"
+                      className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                    >
+                      My Reservations
+                    </Link>
+                  </div>
                 </div>
+
+                {reserveResults.length > 0 && (
+                  <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 space-y-2 text-xs">
+                    <div className="font-bold text-slate-800">
+                      Reservation Submission Summary (Independent per Pharmacy)
+                    </div>
+                    {reserveResults.map((r) => (
+                      <div
+                        key={r.shop_id}
+                        className={`flex items-center justify-between rounded-lg border px-3 py-2 ${
+                          r.ok
+                            ? "border-emerald-200 bg-emerald-50 text-emerald-900"
+                            : "border-rose-200 bg-rose-50 text-rose-900"
+                        }`}
+                      >
+                        <div>
+                          <span className="font-semibold">{r.shop_name}: </span>
+                          {r.ok ? (
+                            <span>
+                              Submitted (Pending Pharmacist Review) • ID{" "}
+                              <span className="font-mono">{r.reservation_id?.slice(0, 8)}</span>
+                            </span>
+                          ) : (
+                            <span>
+                              {r.error}
+                              {r.requiresAuth ? " — Please sign in as a patient first." : ""}
+                            </span>
+                          )}
+                        </div>
+                        {r.ok && (
+                          <Link
+                            href="/reservations"
+                            className="font-semibold underline text-emerald-800 shrink-0 ml-2"
+                          >
+                            Track Status →
+                          </Link>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
 
                 {/* Key Metrics Banner */}
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 rounded-xl border border-slate-100 bg-slate-50/70 p-4">

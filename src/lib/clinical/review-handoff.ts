@@ -173,7 +173,8 @@ export function buildConfirmedMedicinesPayload(rows: ReviewHandoffRowInput[]): {
 export function buildValidatedPlanRequest(
   medicines: ConfirmedMedicine[],
   userLat: number,
-  userLng: number
+  userLng: number,
+  prescriptionId?: string | null
 ): PlanRequest {
   if (!Number.isFinite(userLat) || userLat < -90 || userLat > 90) {
     throw new Error(`Invalid user_lat coordinate: ${userLat}`);
@@ -203,6 +204,7 @@ export function buildValidatedPlanRequest(
   return {
     user_lat: userLat,
     user_lng: userLng,
+    ...(isValidMedicineUuid(prescriptionId) ? { prescription_id: prescriptionId } : {}),
     items: confirmedMedicinesToPlanItems(sanitizedMedicines),
   };
 }

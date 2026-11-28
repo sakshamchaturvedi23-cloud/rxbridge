@@ -34,6 +34,7 @@ import {
 } from "./single-shop-evaluator";
 import { findSplitCartCombinations } from "./split-cart-evaluator";
 import type {
+  OptimizerDataProvider,
   PlanMode,
   PlanRequest,
   PlanResponse,
@@ -58,6 +59,11 @@ export interface OptimizeOptions {
    * If omitted, all five canonical modes are evaluated.
    */
   modes?: PlanMode[];
+
+  /**
+   * Optional pluggable data provider (live Supabase inventory vs mock provider).
+   */
+  dataProvider?: OptimizerDataProvider;
 }
 
 /**
@@ -404,6 +410,7 @@ export function optimizePharmacyPlans(
   // 7. Check for unmatched medicines across eligible shops
   // A medicine is unmatched if NO eligible pharmacy can provide a quote for it
   // in the active search pool (including generic exploration if generic_saver is active).
+  const matchMedForShop = options?.dataProvider?.matchMedicineForShop ?? matchMedicineForShop;
   const unmatchedMedicineIds: string[] = [];
   const seenUnmatched = new Set<string>();
   const hasGenericSaver = modesToRun.includes("generic_saver");
@@ -416,11 +423,15 @@ export function optimizePharmacyPlans(
     let matchedAtAnyShop = false;
     for (const shop of eligibleShops) {
       // Direct standard match check
-      const quoteStd = matchMedicineForShop(shop, item.medicine_id, {
+      const quoteStd = matchMedForShop(shop, item.medicine_id, {
         isNti: item.is_nti,
         compositionKey: item.composition_key,
         allowAlternative: item.allow_alternative,
         exploreGenericAlternatives: false,
+        prescribedQuantity: item.prescribed_quantity,
+        quantityUnit: item.quantity_unit,
+        calculatedPacks: item.calculated_packs,
+        needsPharmacistVerification: item.needs_pharmacist_verification,
       });
       if (quoteStd !== null) {
         matchedAtAnyShop = true;
@@ -429,11 +440,15 @@ export function optimizePharmacyPlans(
 
       // If generic_saver is part of search pool, also check generic alternative
       if (hasGenericSaver) {
-        const quoteGen = matchMedicineForShop(shop, item.medicine_id, {
+        const quoteGen = matchMedForShop(shop, item.medicine_id, {
           isNti: item.is_nti,
           compositionKey: item.composition_key,
           allowAlternative: item.allow_alternative,
           exploreGenericAlternatives: true,
+          prescribedQuantity: item.prescribed_quantity,
+          quantityUnit: item.quantity_unit,
+          calculatedPacks: item.calculated_packs,
+          needsPharmacistVerification: item.needs_pharmacist_verification,
         });
         if (quoteGen !== null) {
           matchedAtAnyShop = true;
@@ -466,6 +481,7 @@ export function optimizePharmacyPlans(
     for (const shop of eligibleShops) {
       const summary = evaluateShopForPlan(shop, request, {
         exploreGenericAlternatives: false,
+        dataProvider: options?.dataProvider,
       });
       if (summary.is_full_match) {
         standardPool.push(toInternalCandidateFromSummary(summary));
@@ -476,6 +492,7 @@ export function optimizePharmacyPlans(
     const splitCandidates = findSplitCartCombinations(eligibleShops, request, {
       exploreGenericAlternatives: false,
       maxRadiusKm: options?.maxRadiusKm,
+      dataProvider: options?.dataProvider,
     });
     for (const split of splitCandidates) {
       standardPool.push(toInternalCandidateFromSplit(split));
@@ -489,6 +506,7 @@ export function optimizePharmacyPlans(
     for (const shop of eligibleShops) {
       const summary = evaluateShopForPlan(shop, request, {
         exploreGenericAlternatives: true,
+        dataProvider: options?.dataProvider,
       });
       if (summary.is_full_match) {
         genericPool.push(toInternalCandidateFromSummary(summary));
@@ -499,6 +517,7 @@ export function optimizePharmacyPlans(
     const splitCandidates = findSplitCartCombinations(eligibleShops, request, {
       exploreGenericAlternatives: true,
       maxRadiusKm: options?.maxRadiusKm,
+      dataProvider: options?.dataProvider,
     });
     for (const split of splitCandidates) {
       genericPool.push(toInternalCandidateFromSplit(split));

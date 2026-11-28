@@ -15,8 +15,10 @@ import { useRouter } from "next/navigation";
 import { PrescriptionReviewFlow } from "@/components/clinical/PrescriptionReviewFlow";
 import {
   buildValidatedPlanRequest,
+  isValidMedicineUuid,
   type ReviewHandoffRowInput,
 } from "@/lib/clinical/review-handoff";
+import { createClient } from "@/lib/supabase/client";
 import type {
   ConfirmedMedicine,
   ExtractedMedicineItem,
@@ -186,10 +188,15 @@ export default function ReviewPage() {
 
       try {
         if (typeof window !== "undefined" && window.sessionStorage) {
+          const isManualEntry = sessionStorage.getItem("rxbridge_manual_entry") === "1";
           const storedRx = sessionStorage.getItem("rxbridge_extracted_prescription");
           const storedPreview = sessionStorage.getItem("rxbridge_prescription_preview");
 
-          if (storedRx) {
+          if (isManualEntry) {
+            sessionStorage.removeItem("rxbridge_manual_entry");
+            setExtractedPrescription(null);
+            setActiveItems([]);
+          } else if (storedRx) {
             const parsed: ExtractResponse = JSON.parse(storedRx);
 
             if (parsed && Array.isArray(parsed.items) && parsed.items.length > 0) {
@@ -198,7 +205,7 @@ export default function ReviewPage() {
             }
           }
 
-          if (storedPreview) {
+          if (storedPreview && !isManualEntry) {
             setPreviewUrl(storedPreview);
           }
         }
@@ -226,14 +233,38 @@ export default function ReviewPage() {
     setHandoffError(null);
   };
 
-  const proceedWithCoordinates = (lat: number, lng: number) => {
+  const proceedWithCoordinates = async (lat: number, lng: number) => {
     if (!confirmedPayload || confirmedPayload.length === 0) {
       setHandoffError("No confirmed medicines to optimize. Please review your medicines.");
       return;
     }
 
     try {
-      const planRequest = buildValidatedPlanRequest(confirmedPayload, lat, lng);
+      const rxId = extractedPrescription?.prescription_id;
+      if (isValidMedicineUuid(rxId)) {
+        try {
+          const supabase = createClient();
+          const {
+            data: { user },
+          } = await supabase.auth.getUser();
+          if (user) {
+            await supabase
+              .from("prescriptions")
+              .update({ confirmed_by_patient: true })
+              .eq("id", rxId)
+              .eq("patient_id", user.id);
+          }
+        } catch {
+          // Non-blocking if unauthenticated or offline
+        }
+      }
+
+      const planRequest = buildValidatedPlanRequest(
+        confirmedPayload,
+        lat,
+        lng,
+        rxId
+      );
       if (!planRequest.items || planRequest.items.length === 0) {
         setHandoffError(
           "None of the confirmed medicines could be matched to catalog items with valid UUIDs. Please edit your selection."
@@ -348,10 +379,10 @@ export default function ReviewPage() {
               </div>
               <div>
                 <h2 className="text-xl font-bold text-slate-900">
-                  Prescription Verified & Ready for Pharmacy Optimization
+                  Medicines Confirmed by Patient (Pending Pharmacist Verification)
                 </h2>
                 <p className="text-sm text-slate-600">
-                  {confirmedPayload.length} medicine(s) verified with valid catalog UUIDs and clinical safety checks.
+                  {confirmedPayload.length} medicine(s) confirmed by you with valid catalog UUIDs and clinical safety checks. Final prescription verification is performed by the dispensing pharmacist.
                 </p>
               </div>
             </div>
@@ -553,8 +584,8 @@ export default function ReviewPage() {
                         </h3>
                         <span className="rounded bg-emerald-100 px-2 py-0.5 text-[10px] font-bold text-emerald-800">
                           {extractedPrescription.from_demo_cache
-                            ? "Verified Demo Prescription"
-                            : "Clinical AI OCR"}
+                            ? "Demo Prescription (Simulated)"
+                            : "Clinical AI OCR (Unverified)"}
                         </span>
                       </div>
                       <p className="text-xs text-slate-500 mt-0.5">
@@ -604,7 +635,7 @@ export default function ReviewPage() {
                   <span className="font-semibold text-slate-500">Document Checks:</span>
                   <span className="rounded bg-slate-100 px-2 py-0.5 text-slate-700">
                     {extractedPrescription.trust_checks.date_valid === true
-                      ? "✓ Date verified (< 6 months)"
+                      ? "✓ Date within 6 months (OCR check)"
                       : extractedPrescription.trust_checks.date_valid === false
                         ? "⚠ Expired prescription date"
                         : "Date unconfirmed"}
