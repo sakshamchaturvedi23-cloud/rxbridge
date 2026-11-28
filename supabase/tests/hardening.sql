@@ -246,6 +246,80 @@ begin
   update public.reservations
   set pharmacist_note = 'Post-cancel audit note only'
   where id = v_res_id;
+
+  -- Check F: Legacy NULL-expiry rows fail with explicit P0001 message (NOT raw 23514 check_violation)
+  -- across adjust, release, and fulfill
+  v_caught := false;
+  begin
+    perform public.adjust_shop_inventory(v_inv_null_exp_id, 5, 'restock', 'NULL expiry test');
+  exception when raise_exception then
+    v_caught := true;
+  end;
+  if not v_caught then
+    raise exception 'FAIL: adjust_shop_inventory did not raise clear exception on NULL expiry_date';
+  end if;
+
+  -- Simulate legacy pre-existing hold on NULL expiry row as service_role
+  perform set_config('request.jwt.claim.role', 'service_role', true);
+  update public.reservation_items
+  set inventory_id = v_inv_null_exp_id, approved_qty = 1, stock_reserved_qty = 1, stock_deducted = false
+  where id = v_res_item_id;
+
+  perform set_config('request.jwt.claim.role', 'authenticated', true);
+  perform set_config('request.jwt.claim.sub', v_pharmacist_id::text, true);
+
+  v_caught := false;
+  begin
+    perform public.release_reservation_stock(v_res_id, 'NULL expiry release test', 'cancelled');
+  exception when raise_exception then
+    v_caught := true;
+  end;
+  if not v_caught then
+    raise exception 'FAIL: release_reservation_stock did not raise clear exception on NULL expiry_date';
+  end if;
+
+  -- Check F2: Verify fulfill on a preparing reservation cleanly with NULL expiry
+  perform set_config('request.jwt.claim.role', 'service_role', true);
+  declare
+    v_res2_id uuid := gen_random_uuid();
+    v_res2_item_id uuid := gen_random_uuid();
+  begin
+    insert into public.reservations (
+      id, patient_id, shop_id, plan_mode, fulfilment_status, order_status
+    ) values (
+      v_res2_id, v_patient_id, v_shop_id, 'cheapest', 'preparing', 'confirmed'
+    );
+    insert into public.reservation_items (
+      id, reservation_id, requested_medicine_id, inventory_id, requested_qty, approved_qty, stock_reserved_qty, stock_deducted, needs_pharmacist_verification
+    ) values (
+      v_res2_item_id, v_res2_id, v_med_otc_id, v_inv_null_exp_id, 1, 1, 1, false, false
+    );
+
+    -- Also confirm unreleased stock blocks raw transition to cancelled
+    v_caught := false;
+    begin
+      update public.reservations
+      set fulfilment_status = 'cancelled', order_status = 'declined', status_reason = 'Bypass release'
+      where id = v_res2_id;
+    exception when raise_exception then
+      v_caught := true;
+    end;
+    if not v_caught then
+      raise exception 'FAIL: Transition to cancelled succeeded while reserved stock remained unreleased';
+    end if;
+
+    perform set_config('request.jwt.claim.role', 'authenticated', true);
+    perform set_config('request.jwt.claim.sub', v_pharmacist_id::text, true);
+    v_caught := false;
+    begin
+      perform public.fulfill_reservation_stock(v_res2_id);
+    exception when raise_exception then
+      v_caught := true;
+    end;
+    if not v_caught then
+      raise exception 'FAIL: fulfill_reservation_stock did not raise clear exception on NULL expiry_date';
+    end if;
+  end;
 end $$;
 
 rollback;

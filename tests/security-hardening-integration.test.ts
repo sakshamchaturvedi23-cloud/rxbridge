@@ -936,4 +936,16 @@ test("Missing or invalid calculated_packs returns 422 INVALID_CALCULATED_PACKS a
   );
   assert.equal(staffAdjustRes.status, 403);
   assert.equal((await staffAdjustRes.json()).code, "UNAUTHORIZED_ROLE");
+
+  // Patient cannot self-cancel AFTER stock was reserved (approved / confirmed)
+  const postApprovalPatientCancel = await handlePatientUpdateReservation(
+    "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+    { action: "cancel", reason: "Cancel after stock reservation" },
+    async () => patientSupabase,
+    () => adminSupabase as unknown as ReturnType<typeof import("../src/lib/supabase/server").createAdminClient>,
+    noopNotify
+  );
+  assert.equal(postApprovalPatientCancel.status, 409);
+  assert.equal(reservationRows[0].fulfilment_status, "approved");
+  assert.equal(invRows[0].quantity_reserved, 1);
 });
