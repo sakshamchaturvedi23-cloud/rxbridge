@@ -21,13 +21,16 @@ import {
 } from "../../../lib/optimizer/plan-optimizer";
 import { getMockShops } from "../../../lib/optimizer/mock-data-provider";
 
-export const runtime = "nodejs";
 
 const planItemSchema = z.object({
   medicine_id: z.string().uuid("Invalid medicine_id: must be a valid UUID"),
   composition_key: z.string().min(1, "composition_key is required"),
   allow_alternative: z.boolean(),
   is_nti: z.boolean(),
+  prescribed_quantity: z.number().nullable().optional(),
+  quantity_unit: z.string().nullable().optional(),
+  calculated_packs: z.number().nullable().optional(),
+  needs_pharmacist_verification: z.boolean().optional(),
 });
 
 const planRequestSchema = z.object({
@@ -82,7 +85,7 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
 
   const validated = parseResult.data;
 
-  // 3. Build PlanRequest containing strictly user_lat, user_lng, and items
+  // 3. Build PlanRequest containing user_lat, user_lng, and items with full quantity propagation
   const planRequest: PlanRequest = {
     user_lat: validated.user_lat,
     user_lng: validated.user_lng,
@@ -91,6 +94,10 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
       composition_key: it.composition_key,
       allow_alternative: it.allow_alternative,
       is_nti: it.is_nti,
+      prescribed_quantity: it.prescribed_quantity,
+      quantity_unit: it.quantity_unit,
+      calculated_packs: it.calculated_packs,
+      needs_pharmacist_verification: it.needs_pharmacist_verification,
     })),
   };
 

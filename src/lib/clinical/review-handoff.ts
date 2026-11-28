@@ -16,6 +16,7 @@ import {
   type PlanRequest,
   type SafetyFlag,
 } from "@/types/contracts";
+export { confirmedMedicinesToPlanItems };
 import { isNtiComposition, isScheduleHComposition } from "./nti-list";
 import { CLINICAL_DISCLAIMERS } from "./safety-check";
 
@@ -44,6 +45,10 @@ export interface ReviewHandoffRowInput {
     janAushadhiOptions?: Array<{ id: string; brand_name: string; mrp: number }>;
     lowerPriceAlternatives?: Array<{ id: string; brand_name: string; mrp: number }>;
   } | null;
+  quantity?: number | null;
+  quantity_unit?: string | null;
+  pack_count?: number | null;
+  needs_pharmacist_verification?: boolean;
 }
 
 /**
@@ -151,6 +156,10 @@ export function buildConfirmedMedicinesPayload(rows: ReviewHandoffRowInput[]): {
       selected_alternative_mrp: altMrp,
       is_nti: effectiveNti,
       is_schedule_h: effectiveScheduleH,
+      quantity: r.quantity ?? null,
+      quantity_unit: r.quantity_unit ?? null,
+      pack_count: r.pack_count ?? null,
+      needs_pharmacist_verification: r.needs_pharmacist_verification ?? false,
     });
   }
 

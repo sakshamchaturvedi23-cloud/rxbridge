@@ -72,6 +72,12 @@ export interface ExtractedMedicineItem {
   safety_flags: SafetyFlag[];  // empty [] in Phase 1, populated in Phase 2
   match_status?: MedicineMatchStatus;
   suggestions?: MedicineSuggestion[];
+  dosage_form?: string | null;
+  strength?: string | null;
+  frequency?: string | null;
+  quantity?: number | null;
+  instructions?: string | null;
+  uncertainty_warning?: string | null;
 }
 
 export interface ExtractResponse {
@@ -83,6 +89,10 @@ export interface ExtractResponse {
     patient_name_match: boolean | null;
     is_duplicate: boolean;
   };
+  patient_name?: string | null;
+  prescriber_name?: string | null;
+  prescription_date?: string | null;
+  raw_ocr_text?: string | null;
 }
 
 export interface ConfirmedMedicine {
@@ -97,6 +107,10 @@ export interface ConfirmedMedicine {
   selected_alternative_mrp?: number | null;
   is_nti: boolean;
   is_schedule_h?: boolean;
+  quantity?: number | null;
+  quantity_unit?: string | null;
+  pack_count?: number | null;
+  needs_pharmacist_verification?: boolean;
 }
 
 /**
@@ -110,6 +124,10 @@ export function confirmedMedicinesToPlanItems(
     composition_key: m.composition_key,
     allow_alternative: !m.is_nti && Boolean(m.selected_alternative_id),
     is_nti: m.is_nti,
+    prescribed_quantity: m.quantity ?? null,
+    quantity_unit: m.quantity_unit ?? null,
+    calculated_packs: m.pack_count ?? null,
+    needs_pharmacist_verification: m.needs_pharmacist_verification ?? false,
   }));
 }
 
@@ -117,15 +135,21 @@ export function confirmedMedicinesToPlanItems(
 // CONTRACT 2: P1 -> P3 (/api/plans)
 // =========================================================
 
+export interface PlanRequestItem {
+  medicine_id: string;
+  composition_key: string;
+  allow_alternative: boolean;
+  is_nti: boolean;
+  prescribed_quantity?: number | null;
+  quantity_unit?: string | null;
+  calculated_packs?: number | null;
+  needs_pharmacist_verification?: boolean;
+}
+
 export interface PlanRequest {
   user_lat: number;
   user_lng: number;
-  items: {
-    medicine_id: string;
-    composition_key: string;
-    allow_alternative: boolean;
-    is_nti: boolean;
-  }[];
+  items: PlanRequestItem[];
 }
 
 export interface QuotedItem {
@@ -137,6 +161,10 @@ export interface QuotedItem {
   mrp: number;
   final_price: number;
   stock_source: StockSource;
+  quantity?: number | null;
+  pack_count?: number;
+  quantity_unit?: string | null;
+  needs_pharmacist_verification?: boolean;
 }
 
 export interface PlanStop {
@@ -170,14 +198,20 @@ export interface PlanResponse {
 // CONTRACT 3: P1 <-> P3 (/api/reservations)
 // =========================================================
 
+export interface CreateReservationItem {
+  requested_medicine_id: string;
+  allow_alternative: boolean;
+  prescribed_quantity?: number | null;
+  quantity_unit?: string | null;
+  calculated_packs?: number | null;
+  needs_pharmacist_verification?: boolean;
+}
+
 export interface CreateReservationRequest {
   shop_id: string;
   prescription_id?: string | null;
   plan_mode: PlanMode;
-  items: {
-    requested_medicine_id: string;
-    allow_alternative: boolean;
-  }[];
+  items: CreateReservationItem[];
 }
 
 export interface PharmacistDecisionRequest {

@@ -287,7 +287,7 @@ function selectBestBalanced(candidates: InternalCandidate[]): InternalCandidate 
         ? 1.0
         : (maxDistance - candidate.total_distance_km) / (maxDistance - minDistance);
 
-    const reliabilityScore = candidate.reliability_score;
+    const reliabilityScore = candidate.reliability_score / 100;
     const stopScore = candidate.stop_count === 1 ? 1.0 : 0.70;
 
     const score =

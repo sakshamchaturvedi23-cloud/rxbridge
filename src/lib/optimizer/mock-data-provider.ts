@@ -95,6 +95,10 @@ export interface MockQuotedMedicine {
   final_price: number;
   savings: number;
   stock_source: StockSource;
+  quantity?: number | null;
+  pack_count?: number;
+  quantity_unit?: string | null;
+  needs_pharmacist_verification?: boolean;
 }
 
 // ============================================================================
@@ -301,18 +305,79 @@ export function isMedicineInStockAtShop(
 }
 
 /**
- * Computes quoted price and savings for a medicine at a given shop.
+ * Calculates the required number of commercial packs based on prescribed quantity,
+ * unit, and catalog pack size string.
+ *
+ * Rules:
+ * 1. If prescribed quantity is not provided or <= 0: defaults to 1 pack (backward compatibility).
+ * 2. If unit is already a pack unit (strip, pack, bottle, tube, vial, box): packCount = ceil(prescribedQty).
+ * 3. If unit is discrete (tablets, capsules, units) and catalog pack size is known (e.g. 10):
+ *    packCount = ceil(prescribedQty / packSize).
+ * 4. If unit is discrete or specified but catalog pack size is unknown:
+ *    packCount = 1, needsPharmacistVerification = true.
+ */
+export function calculateRequiredPacks(
+  prescribedQty: number | null | undefined,
+  unit: string | null | undefined,
+  packSizeStr: string | null | undefined
+): { packCount: number; needsPharmacistVerification: boolean } {
+  if (!prescribedQty || prescribedQty <= 0) {
+    return { packCount: 1, needsPharmacistVerification: true };
+  }
+
+  const cleanUnit = (unit || "").trim().toLowerCase();
+
+  // If unit is already pack-based
+  if (
+    cleanUnit.includes("strip") ||
+    cleanUnit.includes("pack") ||
+    cleanUnit.includes("bottle") ||
+    cleanUnit.includes("tube") ||
+    cleanUnit.includes("box") ||
+    cleanUnit.includes("vial")
+  ) {
+    return {
+      packCount: Math.max(1, Math.ceil(prescribedQty)),
+      needsPharmacistVerification: false,
+    };
+  }
+
+  // If unit is discrete (tablets, capsules, etc.) or default count
+  const packSize = parsePackQuantity(packSizeStr);
+  if (packSize && packSize > 0) {
+    return {
+      packCount: Math.max(1, Math.ceil(prescribedQty / packSize)),
+      needsPharmacistVerification: false,
+    };
+  }
+
+  // Pack size unknown in catalog: default to 1 pack, but flag for pharmacist verification
+  return {
+    packCount: 1,
+    needsPharmacistVerification: true,
+  };
+}
+
+/**
+ * Computes quoted price and savings for a medicine at a given shop, scaled by pack count.
  */
 export function calculateQuotation(
   shop: BhopalPharmacy,
   requestedMedicine: MockMedicine,
   quotedMedicine: MockMedicine,
-  isAlternative: boolean = false
+  isAlternative: boolean = false,
+  packCount: number = 1,
+  prescribedQuantity?: number | null,
+  quantityUnit?: string | null,
+  needsPharmacistVerification?: boolean
 ): MockQuotedMedicine {
   const effectiveDiscount = shop.default_discount_pct;
-  const rawFinalPrice = quotedMedicine.mrp * (1 - effectiveDiscount / 100);
+  const safePackCount = Math.max(1, packCount || 1);
+  const totalQuotedMrp = Number((quotedMedicine.mrp * safePackCount).toFixed(2));
+  const totalRequestedMrp = Number((requestedMedicine.mrp * safePackCount).toFixed(2));
+  const rawFinalPrice = totalQuotedMrp * (1 - effectiveDiscount / 100);
   const final_price = Number(rawFinalPrice.toFixed(2));
-  const savings = Number(Math.max(0, requestedMedicine.mrp - final_price).toFixed(2));
+  const savings = Number(Math.max(0, totalRequestedMrp - final_price).toFixed(2));
 
   return {
     requested_medicine_id: requestedMedicine.id,
@@ -321,10 +386,14 @@ export function calculateQuotation(
     is_alternative: isAlternative || requestedMedicine.id !== quotedMedicine.id,
     is_jan_aushadhi: quotedMedicine.is_jan_aushadhi,
     is_nti: quotedMedicine.is_nti,
-    mrp: quotedMedicine.mrp,
+    mrp: totalQuotedMrp,
     final_price,
     savings,
     stock_source: "simulated",
+    quantity: prescribedQuantity ?? null,
+    pack_count: safePackCount,
+    quantity_unit: quantityUnit ?? null,
+    needs_pharmacist_verification: needsPharmacistVerification ?? false,
   };
 }
 
@@ -339,6 +408,92 @@ export interface MatchShopMedicineOptions {
    * In normal fulfillment, this MUST remain false or undefined.
    */
   exploreGenericAlternatives?: boolean;
+  prescribedQuantity?: number | null;
+  quantityUnit?: string | null;
+  calculatedPacks?: number | null;
+  needsPharmacistVerification?: boolean;
+}
+
+/**
+ * Detects the dosage form category (e.g. tablet, capsule, liquid, injectable, topical)
+ * from brand name, pack size, and composition.
+ */
+export function getDosageFormCategory(medicine: MockMedicine): string {
+  const combined = `${medicine.brand_name} ${medicine.pack_size || ""} ${medicine.composition_display || ""}`.toLowerCase();
+  if (/\b(capsule|capsules|cap|caps)\b/.test(combined)) return "capsule";
+  if (/\b(tablet|tablets|tab|tabs)\b/.test(combined)) return "tablet";
+  if (/\b(syrup|suspension|drops|liquid|solution|elixir)\b/.test(combined)) return "liquid";
+  if (/\b(injection|inj|vial|ampoule|infusion)\b/.test(combined)) return "injectable";
+  if (/\b(cream|ointment|gel|lotion)\b/.test(combined)) return "topical";
+  if (/\b(inhaler|respule|rotacap)\b/.test(combined)) return "inhaler";
+  return "other";
+}
+
+/**
+ * Detects whether a medicine has a prolonged, sustained, or extended release formulation.
+ */
+export function isModifiedReleaseFormulation(medicine: MockMedicine): boolean {
+  const combined = `${medicine.brand_name} ${medicine.pack_size || ""} ${medicine.composition_display || ""}`.toLowerCase();
+  return /\b(pr|sr|er|cr|xl|xr|mr|retard|extended\s+release|prolonged\s+release|sustained\s+release|delayed\s+release)\b/.test(
+    combined
+  );
+}
+
+/**
+ * Extracts pack quantity count (e.g. 15 from "strip of 15 capsule pr", 10 from "strip of 10 tablets").
+ */
+export function parsePackQuantity(packSize: string | null | undefined): number | null {
+  if (!packSize) return null;
+  const match =
+    packSize.match(/\b(?:strip|bottle|box|pack|tube)\s+of\s+(\d+)\b/i) ||
+    packSize.match(/\b(\d+)\s*(?:tablets?|capsules?|tablet\s+[a-z]+|capsule\s+[a-z]+|units?)\b/i);
+  if (match) {
+    const qty = Number.parseInt(match[1], 10);
+    return Number.isFinite(qty) && qty > 0 ? qty : null;
+  }
+  return null;
+}
+
+/**
+ * Checks clinical formulation equivalence between prescribed medicine and candidate generic:
+ * 1. Matching composition_key
+ * 2. Incompatible dosage forms prevented (e.g. capsule vs tablet, liquid vs tablet)
+ * 3. Modified-release (PR/SR/ER/CR) formulations cannot be substituted by immediate-release
+ * 4. Pack quantity safeguards: candidate pack cannot be smaller than prescribed pack
+ */
+export function isClinicallyEquivalentForGenericSubstitution(
+  prescribed: MockMedicine,
+  candidate: MockMedicine
+): boolean {
+  // 1. Exact composition key match
+  if (prescribed.composition_key !== candidate.composition_key) {
+    return false;
+  }
+
+  // 2. Dosage form compatibility
+  const prescribedForm = getDosageFormCategory(prescribed);
+  const candidateForm = getDosageFormCategory(candidate);
+  if (prescribedForm !== "other" && candidateForm !== "other" && prescribedForm !== candidateForm) {
+    return false;
+  }
+
+  // 3. Release mechanism compatibility (e.g. PR capsule cannot match immediate-release tablet)
+  const prescribedIsModified = isModifiedReleaseFormulation(prescribed);
+  const candidateIsModified = isModifiedReleaseFormulation(candidate);
+  if (prescribedIsModified !== candidateIsModified) {
+    return false;
+  }
+
+  // 4. Pack quantity safeguard: candidate cannot deliver fewer units than prescribed
+  const prescribedPack = parsePackQuantity(prescribed.pack_size);
+  const candidatePack = parsePackQuantity(candidate.pack_size);
+  if (prescribedPack !== null && candidatePack !== null) {
+    if (candidatePack < prescribedPack) {
+      return false;
+    }
+  }
+
+  return true;
 }
 
 /**
@@ -351,9 +506,10 @@ export interface MatchShopMedicineOptions {
  * 2. Generic Saver Mode Exception:
  *    - Only active if explicitly requested via exploreGenericAlternatives = true.
  *    - Never explores alternatives for NTI drugs.
- *    - Looks for in-stock Jan Aushadhi generics matching composition_key.
+ *    - Looks for in-stock Jan Aushadhi generics that are clinically equivalent (matching dosage form,
+ *      release profile, and pack quantity).
  *    - If found, returns quote retaining requested_medicine_id with quoted_medicine_id = alternative ID and is_alternative = true.
- *    - If no generic alternative is in stock, falls back to exact medicine if in stock.
+ *    - If no clinically equivalent generic alternative is in stock, falls back to exact prescribed medicine if in stock.
  * 3. Normal Fulfillment (Default across all standard plan modes):
  *    - Matches ONLY the exact requested medicine_id received in PlanRequest.
  *    - Does NOT silently replace or substitute, even if allowAlternative = true was passed.
@@ -369,13 +525,37 @@ export function matchMedicineForShop(
 
   const isNti = Boolean(options?.isNti || reqMed.is_nti);
 
+  let packCount = 1;
+  let needsVerification = false;
+  if (options?.calculatedPacks && options.calculatedPacks > 0) {
+    packCount = options.calculatedPacks;
+    needsVerification = Boolean(options.needsPharmacistVerification);
+  } else if (options?.prescribedQuantity && options.prescribedQuantity > 0) {
+    const packInfo = calculateRequiredPacks(
+      options.prescribedQuantity,
+      options.quantityUnit,
+      reqMed.pack_size
+    );
+    packCount = packInfo.packCount;
+    needsVerification = packInfo.needsPharmacistVerification;
+  }
+
   // --------------------------------------------------------------------------
   // Rule 1: NTI Strict Match (Never substitute under ANY circumstances or mode)
   // --------------------------------------------------------------------------
   if (isNti) {
     const inStock = isMedicineInStockAtShop(shop, reqMed);
     if (!inStock) return null;
-    return calculateQuotation(shop, reqMed, reqMed, false);
+    return calculateQuotation(
+      shop,
+      reqMed,
+      reqMed,
+      false,
+      packCount,
+      options?.prescribedQuantity,
+      options?.quantityUnit,
+      needsVerification
+    );
   }
 
   // --------------------------------------------------------------------------
@@ -385,21 +565,44 @@ export function matchMedicineForShop(
     const compKey = options.compositionKey || reqMed.composition_key;
     const sameSaltCandidates = getMockMedicinesByCompositionKey(compKey);
 
-    // Look for in-stock Jan Aushadhi generic equivalents
+    // Look for in-stock Jan Aushadhi generic equivalents meeting clinical formulation & pack safeguards
     const inStockGenerics = sameSaltCandidates
-      .filter((m) => m.is_jan_aushadhi && isMedicineInStockAtShop(shop, m))
+      .filter(
+        (m) =>
+          m.is_jan_aushadhi &&
+          isClinicallyEquivalentForGenericSubstitution(reqMed, m) &&
+          isMedicineInStockAtShop(shop, m)
+      )
       .sort((a, b) => a.mrp - b.mrp);
 
     if (inStockGenerics.length > 0) {
       const bestGeneric = inStockGenerics[0];
       const isAlt = bestGeneric.id !== reqMed.id;
-      return calculateQuotation(shop, reqMed, bestGeneric, isAlt);
+      return calculateQuotation(
+        shop,
+        reqMed,
+        bestGeneric,
+        isAlt,
+        packCount,
+        options?.prescribedQuantity,
+        options?.quantityUnit,
+        needsVerification
+      );
     }
 
-    // If no Jan Aushadhi generic is available at this shop, fallback to exact medicine if in stock
+    // If no clinically equivalent generic is available at this shop, fallback to exact medicine if in stock
     const exactInStock = isMedicineInStockAtShop(shop, reqMed);
     if (exactInStock) {
-      return calculateQuotation(shop, reqMed, reqMed, false);
+      return calculateQuotation(
+        shop,
+        reqMed,
+        reqMed,
+        false,
+        packCount,
+        options?.prescribedQuantity,
+        options?.quantityUnit,
+        needsVerification
+      );
     }
 
     return null;
@@ -415,5 +618,14 @@ export function matchMedicineForShop(
     return null;
   }
 
-  return calculateQuotation(shop, reqMed, reqMed, false);
+  return calculateQuotation(
+    shop,
+    reqMed,
+    reqMed,
+    false,
+    packCount,
+    options?.prescribedQuantity,
+    options?.quantityUnit,
+    needsVerification
+  );
 }

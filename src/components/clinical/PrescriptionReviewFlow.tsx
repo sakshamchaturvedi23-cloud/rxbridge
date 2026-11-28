@@ -28,6 +28,7 @@ import {
 } from "lucide-react";
 import type { ExtractedMedicineItem, ConfirmedMedicine } from "@/types/contracts";
 import type { MedicineSearchItem } from "@/lib/clinical/medicine-search";
+import { parsePackSize } from "@/lib/clinical/normalize";
 import { recordOcrAlias } from "@/lib/clinical/alias-learning";
 import { evaluatePrescriptionSafety } from "@/lib/clinical/safety-check";
 import {
@@ -37,6 +38,7 @@ import {
   mergeRowClinicalSafetyFlags,
   mergeSafetyEvaluationIntoRows,
   shouldApplyHydrationResult,
+  type ReviewHandoffRowInput,
 } from "@/lib/clinical/review-handoff";
 import {
   MedicineReviewRow,
@@ -45,7 +47,10 @@ import {
 
 interface PrescriptionReviewFlowProps {
   initialItems?: ExtractedMedicineItem[];
-  onContinueToPlan?: (confirmedMedicines: ConfirmedMedicine[]) => void;
+  onContinueToPlan?: (
+    confirmedMedicines: ConfirmedMedicine[],
+    excludedCustomRows?: ReviewHandoffRowInput[]
+  ) => void;
   className?: string;
 }
 
@@ -97,6 +102,8 @@ export function PrescriptionReviewFlow({
         alternativesLoading: false,
         alternativesGroup: null,
         selected_alternative_id: null,
+        quantity: item.quantity ?? null,
+        quantity_unit: null,
       };
     });
   });
@@ -222,6 +229,23 @@ export function PrescriptionReviewFlow({
             }
           );
 
+          const parsedPack = parsePackSize(baseMed?.pack_size);
+          let computedPackCount = r.pack_count;
+          let needsVerification = r.needs_pharmacist_verification ?? false;
+
+          if (r.quantity && r.quantity > 0) {
+            if (parsedPack.count && parsedPack.count > 0) {
+              computedPackCount = Math.max(1, Math.ceil(r.quantity / parsedPack.count));
+              needsVerification = false;
+            } else {
+              computedPackCount = computedPackCount || 1;
+              needsVerification = true;
+            }
+          } else {
+            computedPackCount = 1;
+            needsVerification = true;
+          }
+
           return {
             ...r,
             matched_medicine_id: baseMed?.id || medicineId,
@@ -239,6 +263,8 @@ export function PrescriptionReviewFlow({
             isHydrating: false,
             hydrationError: null,
             isConfirmed: true,
+            pack_count: computedPackCount,
+            needs_pharmacist_verification: needsVerification,
           };
         });
         return nextSnapshot;
@@ -480,7 +506,8 @@ export function PrescriptionReviewFlow({
     let final = 0;
 
     for (const r of rows) {
-      const baseMrp = Number(r.mrp) || 0;
+      const packCount = r.pack_count || 1;
+      const baseMrp = (Number(r.mrp) || 0) * packCount;
       orig += baseMrp;
 
       if (!r.is_nti && r.selected_alternative_id && r.alternativesGroup) {
@@ -490,7 +517,7 @@ export function PrescriptionReviewFlow({
         ];
         const alt = allAlts.find((a) => a.id === r.selected_alternative_id);
         if (alt) {
-          final += Number(alt.mrp) || 0;
+          final += (Number(alt.mrp) || 0) * packCount;
         } else {
           final += baseMrp;
         }
@@ -511,7 +538,7 @@ export function PrescriptionReviewFlow({
   const handleProceed = () => {
     if (!canProceedToPlan) return;
     if (onContinueToPlan) {
-      onContinueToPlan(readyCatalogMedicines);
+      onContinueToPlan(readyCatalogMedicines, excludedCustomRows);
     }
   };
 

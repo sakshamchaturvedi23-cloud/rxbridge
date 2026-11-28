@@ -58,6 +58,10 @@ function toQuotedItem(quote: MockQuotedMedicine): QuotedItem {
     mrp: quote.mrp,
     final_price: quote.final_price,
     stock_source: quote.stock_source,
+    quantity: quote.quantity,
+    pack_count: quote.pack_count,
+    quantity_unit: quote.quantity_unit,
+    needs_pharmacist_verification: quote.needs_pharmacist_verification,
   };
 }
 
@@ -154,6 +158,10 @@ export function findSplitCartCombinations(
         compositionKey: item.composition_key,
         allowAlternative: item.allow_alternative,
         exploreGenericAlternatives: options?.exploreGenericAlternatives === true,
+        prescribedQuantity: item.prescribed_quantity,
+        quantityUnit: item.quantity_unit,
+        calculatedPacks: item.calculated_packs,
+        needsPharmacistVerification: item.needs_pharmacist_verification,
       });
       shopQuotes.push(q);
     }
@@ -284,7 +292,10 @@ export function findSplitCartCombinations(
         stop1Assigned.reduce((sum, a) => sum + a.quote.savings, 0).toFixed(2)
       );
       const stop1Mrp = Number(
-        stop1Assigned.reduce((sum, a) => sum + reqMeds[a.lineIndex]!.mrp, 0).toFixed(2)
+        stop1Assigned.reduce((sum, a) => {
+          const packCount = a.quote.pack_count || 1;
+          return sum + reqMeds[a.lineIndex]!.mrp * packCount;
+        }, 0).toFixed(2)
       );
 
       const stop2Items = stop2Assigned.map((a) => toQuotedItem(a.quote));
@@ -295,7 +306,10 @@ export function findSplitCartCombinations(
         stop2Assigned.reduce((sum, a) => sum + a.quote.savings, 0).toFixed(2)
       );
       const stop2Mrp = Number(
-        stop2Assigned.reduce((sum, a) => sum + reqMeds[a.lineIndex]!.mrp, 0).toFixed(2)
+        stop2Assigned.reduce((sum, a) => {
+          const packCount = a.quote.pack_count || 1;
+          return sum + reqMeds[a.lineIndex]!.mrp * packCount;
+        }, 0).toFixed(2)
       );
 
       // Financial aggregates across entire split cart

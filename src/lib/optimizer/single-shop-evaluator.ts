@@ -96,11 +96,22 @@ export function evaluateShopForPlan(
       continue;
     }
 
+    const itemWithQty = item as unknown as {
+      prescribed_quantity?: number | null;
+      quantity_unit?: string | null;
+      calculated_packs?: number | null;
+      needs_pharmacist_verification?: boolean;
+    };
+
     const quote = matchMedicineForShop(shop, item.medicine_id, {
       isNti: item.is_nti,
       compositionKey: item.composition_key,
       allowAlternative: item.allow_alternative,
       exploreGenericAlternatives: options?.exploreGenericAlternatives === true,
+      prescribedQuantity: itemWithQty.prescribed_quantity,
+      quantityUnit: itemWithQty.quantity_unit,
+      calculatedPacks: itemWithQty.calculated_packs,
+      needsPharmacistVerification: itemWithQty.needs_pharmacist_verification,
     });
 
     if (quote) {
@@ -113,14 +124,19 @@ export function evaluateShopForPlan(
         mrp: quote.mrp,
         final_price: quote.final_price,
         stock_source: quote.stock_source,
+        quantity: quote.quantity,
+        pack_count: quote.pack_count,
+        quantity_unit: quote.quantity_unit,
+        needs_pharmacist_verification: quote.needs_pharmacist_verification,
       };
 
       items.push(quotedItem);
       fulfilled_medicine_ids.push(item.medicine_id);
 
       // Monetary accumulation:
-      // Baseline MRP is the catalog MRP of the requested medicine (the prescribed standard).
-      rawTotalMrp += reqMed.mrp;
+      // Baseline MRP is the catalog MRP of the requested medicine scaled by pack count.
+      const packCount = quote.pack_count || 1;
+      rawTotalMrp += reqMed.mrp * packCount;
       rawStopSubtotal += quote.final_price;
       rawTotalSavings += quote.savings;
     } else {
