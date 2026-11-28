@@ -26,16 +26,22 @@ import {
 } from "@/lib/pharmacist/notifications";
 import type { ContextResolver } from "@/lib/pharmacist/onboarding-handlers";
 import {
+  assertNoNtiSubstitution,
   assertValidReservationTransition,
   mapFulfilmentToLegacyOrderStatus,
   StateTransitionError,
 } from "@/lib/pharmacist/state-machines";
+import {
+  buildServerClinicalContext,
+  mapReservationItemToDbInsert,
+} from "@/lib/server/reservations/reservation-mapping-core";
 import { createAdminClient, createClient } from "@/lib/supabase/server";
 import type { ReservationItemStatus, VerificationStatus } from "@/types/contracts";
-import type { Json } from "@/types/database.types";
+import type { Database, Json } from "@/types/database.types";
 import {
   FULFILMENT_STATUSES,
   patientCreateReservationSchema,
+  patientUpdateReservationSchema,
   reservationTransitionSchema,
   type FulfilmentStatus,
   type LegacyOrderStatus,
@@ -95,6 +101,24 @@ export async function handleCreatePatientReservation(
 
   const input = parsed.data;
 
+  for (const item of input.items) {
+    if (
+      typeof item.calculated_packs !== "number" ||
+      !Number.isInteger(item.calculated_packs) ||
+      item.calculated_packs <= 0 ||
+      item.calculated_packs > 100
+    ) {
+      return NextResponse.json(
+        {
+          error:
+            "Each reservation item requires a valid positive integer calculated_packs (1..100).",
+          code: "INVALID_CALCULATED_PACKS",
+        },
+        { status: 422 }
+      );
+    }
+  }
+
   // Verify shop exists and is verified
   const { data: shop, error: shopErr } = await supabase
     .from("shops")
@@ -121,10 +145,17 @@ export async function handleCreatePatientReservation(
   }
 
   // Verify prescription ownership if prescription_id provided
+  let trustedPrescription: {
+    id: string;
+    patient_id: string;
+    confirmed_by_patient: boolean;
+  } | null = null;
+  let prescriptionVerifiedByPharmacist = false;
+
   if (input.prescription_id) {
     const { data: rx, error: rxErr } = await supabase
       .from("prescriptions")
-      .select("id, patient_id")
+      .select("id, patient_id, confirmed_by_patient")
       .eq("id", input.prescription_id)
       .maybeSingle();
 
@@ -140,6 +171,25 @@ export async function handleCreatePatientReservation(
         { status: rx ? 403 : 404 }
       );
     }
+
+    trustedPrescription = {
+      id: rx.id,
+      patient_id: rx.patient_id,
+      confirmed_by_patient: Boolean(
+        (rx as { confirmed_by_patient?: boolean }).confirmed_by_patient
+      ),
+    };
+
+    const { data: existingVerif } = await supabase
+      .from("prescription_verifications")
+      .select("id, status")
+      .eq("prescription_id", input.prescription_id)
+      .eq("shop_id", input.shop_id)
+      .maybeSingle();
+
+    if (existingVerif?.status === "approved") {
+      prescriptionVerifiedByPharmacist = true;
+    }
   }
 
   // Load requested medicines and shop inventory for pricing & NTI enforcement
@@ -151,7 +201,7 @@ export async function handleCreatePatientReservation(
     supabase
       .from("medicines")
       .select(
-        "id, brand_name, composition_display, mrp, is_nti, is_schedule_h"
+        "id, brand_name, composition_display, mrp, is_nti, is_schedule_h, manually_verified"
       )
       .in("id", medIds),
     supabase
@@ -186,27 +236,92 @@ export async function handleCreatePatientReservation(
   }
 
   let estimatedTotal = 0;
-  const preparedItems = input.items.map((item) => {
-    const med = medById.get(item.requested_medicine_id)!;
-    const inv = invByMedId.get(item.requested_medicine_id);
-    const isNti =
-      med.is_nti || isNtiComposition(med.composition_display || med.brand_name);
+  let preparedItems: Array<{
+    requested_medicine_id: string;
+    inventory_id: string | null;
+    allow_alternative: boolean;
+    requested_qty: number;
+    quantity: number | null;
+    pack_count: number;
+    quantity_unit: string | null;
+    needs_pharmacist_verification: boolean;
+    unit_price: number;
+  }>;
 
-    const unitPrice =
-      inv?.selling_price ??
-      (inv
-        ? Number(((inv.mrp ?? med.mrp) * (1 - (inv.discount_pct ?? 0) / 100)).toFixed(2))
-        : med.mrp);
-    estimatedTotal += unitPrice * item.quantity;
+  try {
+    preparedItems = input.items.map((item) => {
+      const med = medById.get(item.requested_medicine_id)!;
+      const inv = invByMedId.get(item.requested_medicine_id);
+      const isNti =
+        med.is_nti || isNtiComposition(med.composition_display || med.brand_name);
 
-    return {
-      requested_medicine_id: item.requested_medicine_id,
-      inventory_id: inv?.id ?? null,
-      allow_alternative: isNti ? false : item.allow_alternative,
-      requested_qty: item.quantity,
-      unit_price: unitPrice,
-    };
-  });
+      const effectivePacks = item.calculated_packs as number;
+      const prescribedQty =
+        item.prescribed_quantity !== undefined
+          ? item.prescribed_quantity
+          : null;
+
+      const clinicalCtx = buildServerClinicalContext(
+        {
+          id: med.id,
+          brand_name: med.brand_name,
+          is_nti: isNti,
+          is_schedule_h: Boolean(med.is_schedule_h),
+          manually_verified: Boolean(
+            (med as { manually_verified?: boolean }).manually_verified ?? false
+          ),
+        },
+        trustedPrescription,
+        { prescriptionVerifiedByPharmacist }
+      );
+
+      const mappedInsert = mapReservationItemToDbInsert(
+        "pending",
+        {
+          requested_medicine_id: item.requested_medicine_id,
+          allow_alternative: isNti ? false : item.allow_alternative,
+          prescribed_quantity: prescribedQty,
+          quantity_unit: item.quantity_unit ?? null,
+          calculated_packs: effectivePacks,
+          needs_pharmacist_verification: item.needs_pharmacist_verification,
+        },
+        clinicalCtx
+      );
+
+      const unitPrice =
+        inv?.selling_price ??
+        (inv
+          ? Number(
+              ((inv.mrp ?? med.mrp) * (1 - (inv.discount_pct ?? 0) / 100)).toFixed(
+                2
+              )
+            )
+          : med.mrp);
+      estimatedTotal += unitPrice * mappedInsert.pack_count;
+
+      return {
+        requested_medicine_id: mappedInsert.requested_medicine_id,
+        inventory_id: inv?.id ?? null,
+        allow_alternative: mappedInsert.allow_alternative,
+        requested_qty: mappedInsert.pack_count,
+        quantity: mappedInsert.quantity,
+        pack_count: mappedInsert.pack_count,
+        quantity_unit: mappedInsert.quantity_unit,
+        needs_pharmacist_verification: mappedInsert.needs_pharmacist_verification,
+        unit_price: unitPrice,
+      };
+    });
+  } catch (mapErr) {
+    return NextResponse.json(
+      {
+        error:
+          mapErr instanceof Error
+            ? mapErr.message
+            : "Invalid reservation item quantity or pack count",
+      },
+      { status: 400 }
+    );
+  }
 
   const { data: createdReservation, error: resErr } = await supabase
     .from("reservations")
@@ -240,6 +355,10 @@ export async function handleCreatePatientReservation(
         allow_alternative: it.allow_alternative,
         item_status: "pending",
         requested_qty: it.requested_qty,
+        quantity: it.quantity,
+        pack_count: it.pack_count,
+        quantity_unit: it.quantity_unit,
+        needs_pharmacist_verification: it.needs_pharmacist_verification,
         approved_qty: 0,
         stock_reserved_qty: 0,
         stock_deducted: false,
@@ -248,6 +367,16 @@ export async function handleCreatePatientReservation(
     .select("*");
 
   if (itemsErr) {
+    // Compensating rollback to avoid leaving an orphan reservation header
+    try {
+      const adminClient = getAdminClient();
+      await adminClient
+        .from("reservations")
+        .delete()
+        .eq("id", createdReservation.id);
+    } catch {
+      // ignore cleanup failure
+    }
     return NextResponse.json(
       { error: `Failed to create reservation items: ${itemsErr.message}` },
       { status: 500 }
@@ -269,24 +398,35 @@ export async function handleCreatePatientReservation(
     });
 
     if (input.prescription_id) {
-      await adminClient.from("prescription_verifications").upsert(
-        {
+      const { data: existingQueueRow } = await adminClient
+        .from("prescription_verifications")
+        .select("id, status, reservation_id")
+        .eq("prescription_id", input.prescription_id)
+        .eq("shop_id", input.shop_id)
+        .maybeSingle();
+
+      if (!existingQueueRow) {
+        await adminClient.from("prescription_verifications").insert({
           prescription_id: input.prescription_id,
           shop_id: input.shop_id,
           reservation_id: createdReservation.id,
           status: "pending_review",
-        },
-        { onConflict: "prescription_id,shop_id" }
-      );
+        });
 
-      await emitNotification({
-        shopId: input.shop_id,
-        eventType: "prescription_review",
-        title: "Prescription verification required",
-        body: `Reservation #${createdReservation.id.slice(0, 8)} includes a prescription awaiting clinical verification.`,
-        entityType: "prescription",
-        entityId: input.prescription_id,
-      });
+        await emitNotification({
+          shopId: input.shop_id,
+          eventType: "prescription_review",
+          title: "Prescription verification required",
+          body: `Reservation #${createdReservation.id.slice(0, 8)} includes a prescription awaiting clinical verification.`,
+          entityType: "prescription",
+          entityId: input.prescription_id,
+        });
+      } else if (!existingQueueRow.reservation_id) {
+        await adminClient
+          .from("prescription_verifications")
+          .update({ reservation_id: createdReservation.id })
+          .eq("id", existingQueueRow.id);
+      }
     }
   } catch (bridgeErr) {
     console.warn("[reservations] Bridge audit/queue insert warning:", bridgeErr);
@@ -370,6 +510,234 @@ export async function handleGetPatientReservation(
     reservation,
     items: itemsRes.data ?? [],
     status_history: historyRes.data ?? [],
+  });
+}
+
+export async function handleListPatientReservations(
+  getSupabaseClient = createClient
+): Promise<NextResponse> {
+  const supabase = await getSupabaseClient();
+  const {
+    data: { user },
+    error: authError,
+  } = await supabase.auth.getUser();
+
+  if (authError || !user) {
+    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
+
+  const { data, error } = await supabase
+    .from("reservations")
+    .select(
+      "*, shops(id, name, address, shop_type, lat, lng), reservation_items(*, medicines:medicines!reservation_items_requested_medicine_id_fkey(id, brand_name, composition_display, is_nti, is_schedule_h)), reservation_status_history(*)"
+    )
+    .eq("patient_id", user.id)
+    .order("created_at", { ascending: false })
+    .limit(50);
+
+  if (error) {
+    return NextResponse.json(
+      { error: `Failed to fetch reservations: ${error.message}` },
+      { status: 500 }
+    );
+  }
+
+  return NextResponse.json({ reservations: data ?? [] });
+}
+
+export async function handlePatientUpdateReservation(
+  reservationId: string,
+  rawBody: unknown,
+  getSupabaseClient = createClient,
+  getAdminClient = createAdminClient,
+  emitNotification = createPharmacistNotification
+): Promise<NextResponse> {
+  const supabase = await getSupabaseClient();
+  const {
+    data: { user },
+    error: authError,
+  } = await supabase.auth.getUser();
+
+  if (authError || !user) {
+    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
+
+  const idParse = uuidSchema.safeParse(reservationId);
+  if (!idParse.success) {
+    return NextResponse.json(
+      { error: "Invalid reservation ID format" },
+      { status: 400 }
+    );
+  }
+
+  const parsed = patientUpdateReservationSchema.safeParse(rawBody);
+  if (!parsed.success) {
+    return NextResponse.json(
+      { error: "Invalid reservation update payload", details: parsed.error.format() },
+      { status: 400 }
+    );
+  }
+
+  const { data: reservation, error: resErr } = await supabase
+    .from("reservations")
+    .select("*")
+    .eq("id", idParse.data)
+    .maybeSingle();
+
+  if (resErr) {
+    return NextResponse.json(
+      { error: `Failed to fetch reservation: ${resErr.message}` },
+      { status: 500 }
+    );
+  }
+  if (!reservation) {
+    return NextResponse.json(
+      { error: "Reservation not found" },
+      { status: 404 }
+    );
+  }
+  if (reservation.patient_id !== user.id) {
+    return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+  }
+
+  const actionData = parsed.data;
+
+  if (actionData.action === "cancel") {
+    if (
+      !["pending", "under_review"].includes(reservation.fulfilment_status) ||
+      reservation.order_status !== "pending"
+    ) {
+      return NextResponse.json(
+        {
+          error: `Cannot cancel reservation in '${reservation.fulfilment_status}' state via patient self-service.`,
+        },
+        { status: 409 }
+      );
+    }
+
+    const { data: cancelled, error: cancelErr } = await supabase
+      .from("reservations")
+      .update({
+        fulfilment_status: "cancelled",
+        order_status: mapFulfilmentToLegacyOrderStatus("cancelled"),
+        status_reason: actionData.reason,
+        updated_at: new Date().toISOString(),
+      })
+      .eq("id", reservation.id)
+      .eq("patient_id", user.id)
+      .select("*")
+      .single();
+
+    if (cancelErr || !cancelled) {
+      return NextResponse.json(
+        { error: `Failed to cancel reservation: ${cancelErr?.message || "Update denied"}` },
+        { status: 500 }
+      );
+    }
+
+    try {
+      const adminClient = getAdminClient();
+      await adminClient.from("reservation_status_history").insert({
+        reservation_id: reservation.id,
+        shop_id: reservation.shop_id,
+        from_status: reservation.fulfilment_status,
+        to_status: "cancelled",
+        actor_id: user.id,
+        actor_role: "patient",
+        reason: actionData.reason,
+      });
+    } catch {
+      // non-fatal audit warning
+    }
+
+    await emitNotification({
+      shopId: reservation.shop_id,
+      eventType: "reservation_cancelled",
+      title: `Reservation #${reservation.id.slice(0, 8)} cancelled by patient`,
+      body: actionData.reason,
+      entityType: "reservation",
+      entityId: reservation.id,
+    });
+
+    return NextResponse.json({ reservation: cancelled });
+  }
+
+  // action === "respond_substitute"
+  const { data: itemRows, error: itemsErr } = await supabase
+    .from("reservation_items")
+    .select(
+      "*, medicines:medicines!reservation_items_requested_medicine_id_fkey(id, brand_name, composition_display, is_nti)"
+    )
+    .eq("reservation_id", reservation.id);
+
+  if (itemsErr) {
+    return NextResponse.json(
+      { error: `Failed to load reservation items: ${itemsErr.message}` },
+      { status: 500 }
+    );
+  }
+
+  const itemById = new Map((itemRows ?? []).map((it) => [it.id, it]));
+  for (const dec of actionData.item_decisions) {
+    const existing = itemById.get(dec.reservation_item_id);
+    if (!existing) {
+      return NextResponse.json(
+        { error: `Reservation item ${dec.reservation_item_id} not found` },
+        { status: 400 }
+      );
+    }
+    if (existing.item_status !== "substitute_suggested") {
+      return NextResponse.json(
+        {
+          error: `Reservation item ${existing.id} is not awaiting substitute approval (status: '${existing.item_status}')`,
+        },
+        { status: 409 }
+      );
+    }
+    const med = existing.medicines as {
+      brand_name?: string;
+      composition_display?: string;
+      is_nti?: boolean;
+    } | null;
+    const isNti =
+      Boolean(med?.is_nti) ||
+      isNtiComposition(med?.composition_display || med?.brand_name || "");
+    if (isNti || !existing.allow_alternative) {
+      return NextResponse.json(
+        {
+          error: "Substitution is not permitted on this NTI or locked line item.",
+          code: "NTI_SUBSTITUTION_BLOCKED",
+        },
+        { status: 422 }
+      );
+    }
+  }
+
+  const updatedItems = [];
+  for (const dec of actionData.item_decisions) {
+    const { data: updatedItem, error: updErr } = await supabase
+      .from("reservation_items")
+      .update({
+        item_status: dec.decision,
+        updated_at: new Date().toISOString(),
+      })
+      .eq("id", dec.reservation_item_id)
+      .eq("reservation_id", reservation.id)
+      .select("*")
+      .single();
+
+    if (updErr || !updatedItem) {
+      return NextResponse.json(
+        { error: `Failed to update substitute decision: ${updErr?.message || "Update error"}` },
+        { status: 500 }
+      );
+    }
+    updatedItems.push(updatedItem);
+  }
+
+  return NextResponse.json({
+    reservation,
+    updated_items: updatedItems,
   });
 }
 
@@ -505,6 +873,12 @@ export async function handleListPharmacistReservations(
         approved_qty: (it.approved_qty as number) ?? 0,
         stock_reserved_qty: (it.stock_reserved_qty as number) ?? 0,
         stock_deducted: Boolean(it.stock_deducted),
+        quantity: (it.quantity as number | null) ?? null,
+        pack_count: (it.pack_count as number | undefined) ?? 1,
+        quantity_unit: (it.quantity_unit as string | null) ?? null,
+        needs_pharmacist_verification: Boolean(
+          it.needs_pharmacist_verification ?? true
+        ),
         item_note: (it.item_note as string | null) ?? null,
         final_price: (it.final_price as number | null) ?? null,
         updated_at: (it.updated_at as string | null) ?? null,
@@ -624,7 +998,36 @@ export async function handleTransitionReservation(
     );
   }
 
+  if (reservation.patient_id === ctx.user.id) {
+    return NextResponse.json(
+      {
+        error:
+          "Pharmacists cannot verify, approve, or transition their own reservation; use patient cancellation instead.",
+        code: "SELF_APPROVAL_FORBIDDEN",
+      },
+      { status: 403 }
+    );
+  }
+
   const currentStatus = reservation.fulfilment_status as FulfilmentStatus;
+
+  const requiresClinicianStockRole =
+    ["approved", "partially_approved", "fulfilled"].includes(targetStatus) ||
+    (RESERVED_STOCK_STATES.has(currentStatus) &&
+      RELEASE_TARGET_STATES.has(targetStatus));
+
+  if (
+    requiresClinicianStockRole &&
+    !["owner", "licensed_pharmacist"].includes(ctx.memberRole)
+  ) {
+    return NextResponse.json(
+      {
+        error: `Role '${ctx.memberRole}' is not authorized to transition reservation from '${currentStatus}' to '${targetStatus}'. Only 'owner' or 'licensed_pharmacist' may reserve, release, or fulfill stock.`,
+        code: "UNAUTHORIZED_ROLE",
+      },
+      { status: 403 }
+    );
+  }
 
   try {
     assertValidReservationTransition(currentStatus, targetStatus, reasonText);
@@ -780,12 +1183,14 @@ export async function handleTransitionReservation(
         );
       }
 
-      if (verif.status === "partially_verified" && Array.isArray(verif.item_decisions)) {
-        const decisions = verif.item_decisions as Array<{
-          medicine_id?: string | null;
-          brand_name?: string;
-          decision?: string;
-        }>;
+      if (verif.status === "partially_verified") {
+        const decisions = Array.isArray(verif.item_decisions)
+          ? (verif.item_decisions as Array<{
+              medicine_id?: string | null;
+              brand_name?: string;
+              decision?: string;
+            }>)
+          : [];
         for (const rxItem of rxRequiredApprovedItems) {
           const med = rxItem.medicines as { brand_name?: string } | null;
           const dec = decisions.find(
@@ -795,10 +1200,10 @@ export async function handleTransitionReservation(
                 med?.brand_name &&
                 d.brand_name.toLowerCase() === med.brand_name.toLowerCase())
           );
-          if (dec && dec.decision !== "approved") {
+          if (!dec || dec.decision !== "approved") {
             return NextResponse.json(
               {
-                error: `Schedule H item '${med?.brand_name || rxItem.requested_medicine_id}' was not approved during partial prescription verification.`,
+                error: `Schedule H item '${med?.brand_name || rxItem.requested_medicine_id}' was not explicitly approved during partial prescription verification.`,
                 code: "RX_VERIFICATION_REQUIRED",
               },
               { status: 422 }
@@ -807,6 +1212,94 @@ export async function handleTransitionReservation(
         }
       }
     }
+  }
+
+  // Validate and process optional line-item decisions (e.g. substitute suggestions / counter prices)
+  const itemDecisionsInput = parsed.data.item_decisions ?? [];
+  const itemStatusOverrides = new Map<string, ReservationItemStatus>();
+
+  for (const dec of itemDecisionsInput) {
+    const existingItem = itemById.get(dec.reservation_item_id);
+    if (!existingItem) {
+      return NextResponse.json(
+        {
+          error: `Reservation item ${dec.reservation_item_id} does not belong to this reservation.`,
+        },
+        { status: 400 }
+      );
+    }
+
+    const med = existingItem.medicines as {
+      brand_name?: string;
+      composition_display?: string;
+      is_nti?: boolean;
+    } | null;
+
+    if (
+      dec.item_status === "substitute_suggested" ||
+      dec.item_status === "substitute_approved" ||
+      dec.suggested_medicine_id
+    ) {
+      try {
+        assertNoNtiSubstitution(
+          {
+            matched_medicine_id: existingItem.requested_medicine_id,
+            brand_name: med?.brand_name || existingItem.requested_medicine_id,
+            composition_display: med?.composition_display ?? null,
+            is_nti: Boolean(med?.is_nti),
+          },
+          {
+            decision: "substitute_suggested",
+            suggested_medicine_id: dec.suggested_medicine_id ?? null,
+          }
+        );
+      } catch (err) {
+        if (err instanceof StateTransitionError) {
+          return NextResponse.json(
+            { error: err.message, code: err.code },
+            { status: 422 }
+          );
+        }
+        throw err;
+      }
+
+      if (!existingItem.allow_alternative) {
+        return NextResponse.json(
+          {
+            error: `Patient locked brand for '${med?.brand_name || existingItem.requested_medicine_id}'; substitution is not permitted.`,
+            code: "SUBSTITUTION_NOT_ALLOWED",
+          },
+          { status: 422 }
+        );
+      }
+    }
+  }
+
+  for (const dec of itemDecisionsInput) {
+    const updatePatch: Database["public"]["Tables"]["reservation_items"]["Update"] =
+      {
+        item_status: dec.item_status,
+        updated_at: new Date().toISOString(),
+      };
+    if (dec.suggested_medicine_id !== undefined) {
+      updatePatch.suggested_medicine_id = dec.suggested_medicine_id;
+    }
+    if (dec.final_price !== undefined) {
+      updatePatch.final_price = dec.final_price;
+    }
+    if (dec.item_note !== undefined) {
+      updatePatch.item_note = dec.item_note;
+    }
+    if (dec.inventory_id !== undefined) {
+      updatePatch.inventory_id = dec.inventory_id;
+    }
+
+    await ctx.supabase
+      .from("reservation_items")
+      .update(updatePatch)
+      .eq("id", dec.reservation_item_id);
+
+    itemStatusOverrides.set(dec.reservation_item_id, dec.item_status);
   }
 
   // Execute Atomic Postgres Stock RPCs
@@ -832,6 +1325,7 @@ export async function handleTransitionReservation(
       {
         p_reservation_id: reservation.id,
         p_item_approvals: rpcApprovals as unknown as Json,
+        p_target_status: targetStatus,
       }
     );
 
@@ -867,6 +1361,8 @@ export async function handleTransitionReservation(
           updated_at: new Date().toISOString(),
         })
         .eq("id", existing.id);
+
+      itemStatusOverrides.set(existing.id, nextItemStatus);
     }
   } else if (
     RESERVED_STOCK_STATES.has(currentStatus) &&
@@ -877,6 +1373,7 @@ export async function handleTransitionReservation(
       {
         p_reservation_id: reservation.id,
         p_reason: reasonText ?? undefined,
+        p_target_status: targetStatus,
       }
     );
 
@@ -946,32 +1443,84 @@ export async function handleTransitionReservation(
     }
   }
 
-  const hasSubstitutions = items.some(
-    (it) =>
-      it.item_status === "substitute_approved" ||
-      it.item_status === "substitute_suggested"
-  );
+  const hasSubstitutions = items.some((it) => {
+    const effectiveStatus = itemStatusOverrides.get(it.id) ?? it.item_status;
+    return (
+      effectiveStatus === "substitute_approved" ||
+      effectiveStatus === "substitute_suggested"
+    );
+  });
   const nextLegacyOrderStatus = mapFulfilmentToLegacyOrderStatus(
     targetStatus,
     hasSubstitutions
   );
   const nowIso = new Date().toISOString();
 
-  const { data: updatedRes, error: updateErr } = await ctx.supabase
-    .from("reservations")
-    .update({
-      fulfilment_status: targetStatus,
-      order_status: nextLegacyOrderStatus,
-      status_reason: reasonText ?? reservation.status_reason,
-      ...(parsed.data.pharmacist_note
-        ? { pharmacist_note: parsed.data.pharmacist_note }
-        : {}),
-      updated_at: nowIso,
-    })
-    .eq("id", reservation.id)
-    .eq("shop_id", ctx.shopId)
-    .select("*")
-    .single();
+  const isReserveRpc =
+    targetStatus === "approved" || targetStatus === "partially_approved";
+  const isReleaseRpc =
+    RESERVED_STOCK_STATES.has(currentStatus) &&
+    RELEASE_TARGET_STATES.has(targetStatus);
+  const isFulfillRpc = targetStatus === "fulfilled";
+  const usedStockRpc = isReserveRpc || isReleaseRpc || isFulfillRpc;
+
+  let updatedRes: Record<string, unknown> | null = null;
+  let updateErr: { message: string } | null = null;
+
+  if (usedStockRpc) {
+    // Status (fulfilment_status, order_status) was atomically updated inside the Postgres RPC.
+    // Only issue a non-status metadata update if pharmacist_note or status_reason needs saving.
+    const needsNonStatusPatch =
+      Boolean(parsed.data.pharmacist_note) ||
+      (!isReleaseRpc && Boolean(reasonText));
+
+    if (needsNonStatusPatch) {
+      const nonStatusPatch: Database["public"]["Tables"]["reservations"]["Update"] =
+        {
+          ...(parsed.data.pharmacist_note
+            ? { pharmacist_note: parsed.data.pharmacist_note }
+            : {}),
+          ...(!isReleaseRpc && reasonText ? { status_reason: reasonText } : {}),
+          updated_at: nowIso,
+        };
+      const res = await ctx.supabase
+        .from("reservations")
+        .update(nonStatusPatch)
+        .eq("id", reservation.id)
+        .eq("shop_id", ctx.shopId)
+        .select("*")
+        .single();
+      updatedRes = res.data as Record<string, unknown> | null;
+      updateErr = res.error;
+    } else {
+      const res = await ctx.supabase
+        .from("reservations")
+        .select("*")
+        .eq("id", reservation.id)
+        .eq("shop_id", ctx.shopId)
+        .single();
+      updatedRes = res.data as Record<string, unknown> | null;
+      updateErr = res.error;
+    }
+  } else {
+    const res = await ctx.supabase
+      .from("reservations")
+      .update({
+        fulfilment_status: targetStatus,
+        order_status: nextLegacyOrderStatus,
+        status_reason: reasonText ?? reservation.status_reason,
+        ...(parsed.data.pharmacist_note
+          ? { pharmacist_note: parsed.data.pharmacist_note }
+          : {}),
+        updated_at: nowIso,
+      })
+      .eq("id", reservation.id)
+      .eq("shop_id", ctx.shopId)
+      .select("*")
+      .single();
+    updatedRes = res.data as Record<string, unknown> | null;
+    updateErr = res.error;
+  }
 
   if (updateErr || !updatedRes) {
     return NextResponse.json(

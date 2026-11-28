@@ -259,7 +259,11 @@ export async function POST(request: NextRequest) {
       if (!user) {
         return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
       }
-      if (!storage_path.startsWith(`${user.id}/`)) {
+      if (
+        storage_path.includes("..") ||
+        storage_path.includes("\\") ||
+        !storage_path.startsWith(`${user.id}/`)
+      ) {
         return NextResponse.json({ error: "Forbidden storage_path" }, { status: 403 });
       }
     }

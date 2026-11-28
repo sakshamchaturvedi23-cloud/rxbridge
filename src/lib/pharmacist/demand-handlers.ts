@@ -17,7 +17,7 @@ import {
 import { requirePharmacistContext } from "@/lib/pharmacist/auth";
 import {
   calculateAvailableToPromise,
-  isInventoryExpired,
+  isDispensable,
 } from "@/lib/pharmacist/inventory-service";
 import type { ContextResolver } from "@/lib/pharmacist/onboarding-handlers";
 import { createAdminClient } from "@/lib/supabase/server";
@@ -89,12 +89,14 @@ export function matchDemandAgainstInventory(
   >,
   inventoryRows: ShopInventoryWithMed[]
 ): DemandStockMatch {
-  const activeStock = inventoryRows.filter(
-    (inv) =>
-      !inv.is_archived &&
-      inv.is_available &&
-      !isInventoryExpired(inv.expiry_date) &&
-      calculateAvailableToPromise(inv.quantity_on_hand, inv.quantity_reserved) > 0
+  const activeStock = inventoryRows.filter((inv) =>
+    isDispensable({
+      quantityOnHand: inv.quantity_on_hand,
+      quantityReserved: inv.quantity_reserved,
+      isAvailable: inv.is_available,
+      isArchived: inv.is_archived,
+      expiryDate: inv.expiry_date,
+    })
   );
 
   // 1. Direct catalog medicine_id match first

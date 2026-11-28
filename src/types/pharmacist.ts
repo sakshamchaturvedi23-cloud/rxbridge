@@ -299,6 +299,10 @@ export interface ReservationLineItemDTO {
   approved_qty: number;
   stock_reserved_qty: number;
   stock_deducted: boolean;
+  quantity?: number | null;
+  pack_count?: number;
+  quantity_unit?: string | null;
+  needs_pharmacist_verification?: boolean;
   item_note: string | null;
   final_price: number | null;
   updated_at: string | null;
@@ -529,7 +533,7 @@ export const inventoryCreateSchema = z
     quantity_on_hand: z.number().int().min(0).default(0),
     min_stock_threshold: z.number().int().min(0).default(5),
     batch_number: z.string().trim().max(80).nullable().optional(),
-    expiry_date: dateOnlyStringSchema.nullable().optional(),
+    expiry_date: dateOnlyStringSchema,
     is_available: z.boolean().optional().default(true),
   })
   .superRefine((val, ctx) => {
@@ -571,7 +575,7 @@ export const inventoryUpdateSchema = z
     discount_pct: z.number().min(0).max(100).optional(),
     min_stock_threshold: z.number().int().min(0).optional(),
     batch_number: z.string().trim().max(80).nullable().optional(),
-    expiry_date: dateOnlyStringSchema.nullable().optional(),
+    expiry_date: dateOnlyStringSchema.optional(),
     is_available: z.boolean().optional(),
     is_archived: z.boolean().optional(),
     is_rx_required: z.boolean().optional(),
@@ -801,7 +805,13 @@ export const patientCreateReservationSchema = z.object({
       z.object({
         requested_medicine_id: uuidSchema,
         allow_alternative: z.boolean(),
-        quantity: z.number().int().min(1).max(100).optional().default(1),
+        // P3 contract fields (validated explicitly in handler for 422 INVALID_CALCULATED_PACKS)
+        prescribed_quantity: z.number().positive().finite().nullable().optional(),
+        quantity_unit: z.string().trim().max(40).nullable().optional(),
+        calculated_packs: z.unknown().optional(),
+        needs_pharmacist_verification: z.boolean().optional(),
+        // Legacy P2 pack quantity alias (rejected if calculated_packs is missing)
+        quantity: z.number().int().min(1).max(100).optional(),
       })
     )
     .min(1, "At least one medicine item is required")
@@ -809,6 +819,27 @@ export const patientCreateReservationSchema = z.object({
 });
 export type PatientCreateReservationInput = z.infer<
   typeof patientCreateReservationSchema
+>;
+
+export const patientUpdateReservationSchema = z.discriminatedUnion("action", [
+  z.object({
+    action: z.literal("cancel"),
+    reason: z.string().trim().min(1, "Cancellation reason is required").max(400),
+  }),
+  z.object({
+    action: z.literal("respond_substitute"),
+    item_decisions: z
+      .array(
+        z.object({
+          reservation_item_id: uuidSchema,
+          decision: z.enum(["substitute_approved", "substitute_rejected"]),
+        })
+      )
+      .min(1, "At least one item decision is required"),
+  }),
+]);
+export type PatientUpdateReservationInput = z.infer<
+  typeof patientUpdateReservationSchema
 >;
 
 export const markNotificationReadSchema = z

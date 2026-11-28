@@ -89,6 +89,35 @@ export function isInventoryExpired(
   return expIso <= refIso;
 }
 
+/**
+ * Determines whether an inventory row is actively dispensable:
+ * requires non-archived, explicitly available, positive ATP, AND a non-null future expiry_date.
+ * NULL expiry_date is never dispensable.
+ */
+export function isDispensable(params: {
+  quantityOnHand: number;
+  quantityReserved: number;
+  isAvailable?: boolean;
+  isArchived?: boolean;
+  expiryDate?: string | Date | null;
+  referenceDate?: string | Date;
+}): boolean {
+  if (params.isArchived === true || params.isAvailable === false) {
+    return false;
+  }
+  if (!params.expiryDate) {
+    return false;
+  }
+  const expIso = toIsoDateOnly(params.expiryDate);
+  const refIso = toIsoDateOnly(params.referenceDate ?? new Date());
+  if (!expIso || !refIso || expIso <= refIso) {
+    return false;
+  }
+  return (
+    calculateAvailableToPromise(params.quantityOnHand, params.quantityReserved) > 0
+  );
+}
+
 export interface DeriveInventoryStatusParams {
   quantityOnHand: number;
   quantityReserved: number;

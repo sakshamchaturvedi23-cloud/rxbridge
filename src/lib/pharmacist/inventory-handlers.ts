@@ -172,9 +172,13 @@ export async function handleCreateInventory(
 
   const input = parsed.data;
 
-  if (input.is_available && isInventoryExpired(input.expiry_date)) {
+  if (!input.expiry_date || isInventoryExpired(input.expiry_date)) {
     return NextResponse.json(
-      { error: "Cannot mark an expired batch as available." },
+      {
+        error: input.expiry_date
+          ? "Cannot add or mark an expired batch as available."
+          : "A valid non-expired expiry_date is required.",
+      },
       { status: 400 }
     );
   }
@@ -375,15 +379,29 @@ export async function handlePatchInventoryById(
 
   const data = parsed.data;
 
-  // Enforce expired batch cannot be marked available
+  // Enforce valid non-expired batch before marking available or replacing expiry_date
   const effectiveExpiry =
     data.expiry_date !== undefined ? data.expiry_date : existing.expiry_date;
   const effectiveAvailable =
     data.is_available !== undefined ? data.is_available : existing.is_available;
 
-  if (effectiveAvailable === true && isInventoryExpired(effectiveExpiry)) {
+  if (data.expiry_date === null) {
     return NextResponse.json(
-      { error: "Cannot mark an expired batch as available." },
+      { error: "expiry_date cannot be cleared to null." },
+      { status: 400 }
+    );
+  }
+
+  if (
+    effectiveAvailable === true &&
+    (!effectiveExpiry || isInventoryExpired(effectiveExpiry))
+  ) {
+    return NextResponse.json(
+      {
+        error: !effectiveExpiry
+          ? "A valid expiry_date is required before marking inventory available."
+          : "Cannot mark an expired batch as available.",
+      },
       { status: 400 }
     );
   }
@@ -400,6 +418,16 @@ export async function handlePatchInventoryById(
   }
 
   if (stockDelta !== 0) {
+    if (!["owner", "licensed_pharmacist"].includes(ctx.memberRole)) {
+      return NextResponse.json(
+        {
+          error: `Role '${ctx.memberRole}' is not authorized to adjust stock quantities. Only 'owner' or 'licensed_pharmacist' may adjust stock.`,
+          code: "UNAUTHORIZED_ROLE",
+        },
+        { status: 403 }
+      );
+    }
+
     const targetQty = existing.quantity_on_hand + stockDelta;
     if (targetQty < 0) {
       return NextResponse.json(
