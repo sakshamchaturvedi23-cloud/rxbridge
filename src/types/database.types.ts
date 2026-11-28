@@ -1110,11 +1110,19 @@ export type Database = {
         Returns: boolean
       }
       release_reservation_stock: {
-        Args: { p_reason?: string; p_reservation_id: string }
+        Args: {
+          p_reason?: string
+          p_reservation_id: string
+          p_target_status?: string
+        }
         Returns: Json
       }
       reserve_reservation_stock: {
-        Args: { p_item_approvals?: Json; p_reservation_id: string }
+        Args: {
+          p_item_approvals?: Json
+          p_reservation_id: string
+          p_target_status?: string
+        }
         Returns: Json
       }
     }
