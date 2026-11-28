@@ -129,9 +129,6 @@ create unique index shop_inventory_active_catalog_uidx
   where medicine_id is not null and is_archived = false;
 create index idx_inventory_med on shop_inventory(medicine_id) where in_stock = true;
 create index idx_shop_inventory_shop_active on shop_inventory(shop_id, is_archived, is_available);
-alter table public.shop_inventory
-  add constraint chk_shop_inventory_expiry_date_required
-  check (expiry_date is not null) not valid;
 
 -- 6. Prescriptions & OCR Extraction Log (Supports Demo Cache + Trust Checks)
 create table prescriptions (
@@ -392,6 +389,41 @@ create trigger trg_sync_shop_inventory_in_stock
   before insert or update on public.shop_inventory
   for each row
   execute function public.sync_shop_inventory_in_stock();
+
+create or replace function public.guard_shop_inventory_expiry_invariants()
+returns trigger
+language plpgsql
+set search_path = public
+as $$
+begin
+  if tg_op = 'INSERT' then
+    if new.expiry_date is null then
+      raise exception 'expiry_date is required when inserting new shop_inventory rows';
+    end if;
+    return new;
+  end if;
+
+  if new.expiry_date is null or new.expiry_date <= current_date then
+    if new.is_available = true
+       and (coalesce(old.is_available, false) = false or new.expiry_date is distinct from old.expiry_date) then
+      raise exception 'Cannot mark inventory item % available without a future expiry_date (current: %)',
+        new.id, new.expiry_date;
+    end if;
+
+    if new.quantity_on_hand > old.quantity_on_hand then
+      raise exception 'Cannot increase quantity_on_hand on inventory item % without a future expiry_date (current: %)',
+        new.id, new.expiry_date;
+    end if;
+  end if;
+
+  return new;
+end;
+$$;
+
+create trigger trg_guard_shop_inventory_expiry
+  before insert or update on public.shop_inventory
+  for each row
+  execute function public.guard_shop_inventory_expiry_invariants();
 
 create or replace function public.get_my_shop_id()
 returns uuid
@@ -771,8 +803,8 @@ begin
     raise exception 'Unauthorized: caller must be an active owner or licensed_pharmacist of shop %', v_inv.shop_id;
   end if;
 
-  if v_inv.expiry_date is null then
-    raise exception 'Cannot adjust stock on inventory item % because expiry_date is missing; set a valid expiry_date first', v_inv.id;
+  if p_delta > 0 and (v_inv.expiry_date is null or v_inv.expiry_date <= current_date) then
+    raise exception 'Cannot increase stock on inventory item % with missing or expired expiry_date (%)', v_inv.id, v_inv.expiry_date;
   end if;
 
   v_prev_qty := v_inv.quantity_on_hand;
@@ -1049,10 +1081,6 @@ begin
         and shop_id = v_res.shop_id;
 
       if found then
-        if v_inv.expiry_date is null then
-          raise exception 'Cannot reduce reservation hold on inventory item % because expiry_date is missing; set a valid expiry_date first', v_inv.id;
-        end if;
-
         v_atp := greatest(0, v_inv.quantity_on_hand - v_inv.quantity_reserved);
         v_release := least(-v_delta, v_inv.quantity_reserved);
 
@@ -1218,10 +1246,6 @@ begin
         and shop_id = v_res.shop_id;
 
       if found then
-        if v_inv.expiry_date is null then
-          raise exception 'Cannot release stock on inventory item % because expiry_date is missing; set a valid expiry_date first', v_inv.id;
-        end if;
-
         v_prev_atp := greatest(0, v_inv.quantity_on_hand - v_inv.quantity_reserved);
         v_release := least(v_item.stock_reserved_qty, v_inv.quantity_reserved);
 
@@ -1359,10 +1383,6 @@ begin
 
     if not found then
       raise exception 'Inventory item % not found in shop %', v_item.inventory_id, v_res.shop_id;
-    end if;
-
-    if v_inv.expiry_date is null then
-      raise exception 'Cannot fulfill stock on inventory item % because expiry_date is missing; set a valid expiry_date first', v_inv.id;
     end if;
 
     if v_inv.quantity_on_hand < v_item.approved_qty then
