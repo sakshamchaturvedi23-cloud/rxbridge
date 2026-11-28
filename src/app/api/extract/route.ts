@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import OpenAI from "openai";
+import { GoogleGenAI } from "@google/genai";
 import { createClient, createAdminClient } from "@/lib/supabase/server";
 import { buildCompositionKey } from "@/lib/clinical/normalize";
 import { isNtiComposition, isScheduleHComposition } from "@/lib/clinical/nti-list";
@@ -17,6 +18,8 @@ import {
   selectBestPrefixMatch,
 } from "@/lib/clinical/ocr-matching";
 import { evaluatePrescriptionSafety } from "@/lib/clinical/safety-check";
+import { validatePrescriptionFile } from "@/lib/clinical/file-validator";
+import { inspectPdfDocument } from "@/lib/clinical/pdf-inspector.server";
 import type {
   ConfidenceLevel,
   ExtractResponse,
@@ -36,13 +39,18 @@ const extractRequestSchema = z.object({
 const ocrMedicineItemSchema = z.object({
   raw_name: z.string().default("Unknown Medicine"),
   strength: z.string().nullable().optional(),
+  dosage_form: z.string().nullable().optional(),
   dosage_instructions: z.string().nullable().optional(),
+  frequency: z.string().nullable().optional(),
   duration: z.string().nullable().optional(),
+  quantity: z.number().nullable().optional(),
+  quantity_unit: z.string().nullable().optional(),
   confidence: z.enum(["high", "amber"]).catch("amber"),
 });
 
 const ocrResponseSchema = z.object({
   patient_name: z.string().nullable().optional(),
+  doctor_name: z.string().nullable().optional(),
   prescription_date: z.string().nullable().optional(),
   medicines: z.array(ocrMedicineItemSchema).default([]),
 });
@@ -90,6 +98,47 @@ function checkPatientNameMatch(
 }
 
 /**
+ * Robustly parses JSON from LLM outputs, handling:
+ * - Plain raw JSON
+ * - Markdown fenced blocks (```json ... ``` or ``` ... ```)
+ * - Leading/trailing conversational text or preamble
+ */
+function extractJsonFromLlmResponse(raw: string): unknown {
+  const trimmed = raw.trim();
+
+  // 1. Direct parse attempt
+  try {
+    return JSON.parse(trimmed);
+  } catch {
+    // continue
+  }
+
+  // 2. Extract from markdown code fence ```json ... ``` or ``` ... ```
+  const codeBlockMatch = trimmed.match(/```(?:json)?\s*([\s\S]*?)\s*```/i);
+  if (codeBlockMatch) {
+    try {
+      return JSON.parse(codeBlockMatch[1].trim());
+    } catch {
+      // continue
+    }
+  }
+
+  // 3. Extract from first '{' to last '}'
+  const firstBrace = trimmed.indexOf("{");
+  const lastBrace = trimmed.lastIndexOf("}");
+  if (firstBrace !== -1 && lastBrace !== -1 && lastBrace > firstBrace) {
+    const candidate = trimmed.slice(firstBrace, lastBrace + 1).trim();
+    try {
+      return JSON.parse(candidate);
+    } catch {
+      // continue
+    }
+  }
+
+  throw new Error("No valid JSON structure found in model response");
+}
+
+/**
  * POST /api/extract
  *
  * Extracts medicines and clinical trust checks from uploaded prescription images.
@@ -98,55 +147,127 @@ function checkPatientNameMatch(
  * - Live Vision LLM OCR via OpenAI SDK with fallback and clinical database matching.
  */
 export async function POST(request: NextRequest) {
-  // 1. Authenticate caller using cookie-based Supabase client
-  const supabase = await createClient();
-  const {
-    data: { user },
-    error: authError,
-  } = await supabase.auth.getUser();
+  const contentType = request.headers.get("content-type") || "";
 
-  if (authError || !user) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  // 1. Resolve Supabase client: prefer authenticated user, fallback to admin client for guest extraction
+  let supabase: Awaited<ReturnType<typeof createClient>> | ReturnType<typeof createAdminClient> =
+    createAdminClient();
+  let user: { id: string } | null = null;
+  try {
+    const supabaseUserClient = await createClient();
+    const { data: authData } = await supabaseUserClient.auth.getUser();
+    if (authData?.user) {
+      user = authData.user;
+      supabase = supabaseUserClient;
+    } else {
+      supabase = createAdminClient();
+    }
+  } catch {
+    supabase = createAdminClient();
   }
 
-  // 2. Validate request body
-  const body = await request.json().catch(() => null);
-  const parseResult = extractRequestSchema.safeParse(body);
-
-  if (!parseResult.success) {
-    return NextResponse.json(
-      { error: "Invalid request payload", details: parseResult.error.format() },
-      { status: 400 }
-    );
-  }
-
-  const { storage_path, image_hash } = parseResult.data;
-
-  // 3. Enforce private bucket ownership: path must be inside user's directory
-  if (!storage_path.startsWith(`${user.id}/`)) {
-    return NextResponse.json(
-      { error: "Forbidden storage_path" },
-      { status: 403 }
-    );
-  }
-
-  // Fetch patient profile for name trust checks and clinical safety evaluation
-  const { data: profile } = await supabase
-    .from("profiles")
-    .select("full_name, allergies, chronic_conditions, current_meds")
-    .eq("id", user.id)
-    .maybeSingle();
-
-  const userFullName = profile?.full_name?.trim() || "";
-  const patientSafetyProfile = {
-    allergies: profile?.allergies ?? [],
-    chronic_conditions: profile?.chronic_conditions ?? [],
-    current_meds: profile?.current_meds ?? [],
+  // 2. Fetch patient profile for name trust checks and clinical safety evaluation
+  let userFullName = "";
+  let patientSafetyProfile = {
+    allergies: [] as string[],
+    chronic_conditions: [] as string[],
+    current_meds: [] as string[],
   };
 
-  // 4. Duplicate check against existing prescriptions for this user
+  if (user?.id) {
+    const { data: profile } = await supabase
+      .from("profiles")
+      .select("full_name, allergies, chronic_conditions, current_meds")
+      .eq("id", user.id)
+      .maybeSingle();
+
+    userFullName = profile?.full_name?.trim() || "";
+    patientSafetyProfile = {
+      allergies: profile?.allergies ?? [],
+      chronic_conditions: profile?.chronic_conditions ?? [],
+      current_meds: profile?.current_meds ?? [],
+    };
+  }
+
+  let storage_path = "";
+  let image_hash: string | undefined = undefined;
+  let inMemoryDataUrl: string | null = null;
+  let inMemoryMimeType: string | null = null;
+  let isFileUpload = false;
+  let fileBuffer: Buffer | null = null;
+  let explicitDemoKey = "";
+
+  // 3. Handle multipart/form-data file uploads
+  if (contentType.includes("multipart/form-data")) {
+    const formData = await request.formData().catch(() => null);
+    if (!formData) {
+      return NextResponse.json({ error: "Invalid form data payload" }, { status: 400 });
+    }
+
+    const file = formData.get("file") as File | null;
+    const demoKey = (formData.get("demo_key") as string | null)?.trim() || "";
+    explicitDemoKey = demoKey;
+
+    if (!file && !demoKey) {
+      return NextResponse.json(
+        { error: "No prescription file or demo key provided" },
+        { status: 400 }
+      );
+    }
+
+    if (file) {
+      isFileUpload = true;
+      const arrayBuffer = await file.arrayBuffer();
+      fileBuffer = Buffer.from(arrayBuffer);
+      const u8 = new Uint8Array(arrayBuffer).slice(0, 16);
+      const validation = validatePrescriptionFile(file.name, file.size, u8);
+
+      if (!validation.isValid) {
+        return NextResponse.json(
+          { error: validation.errorMessage || "Invalid file" },
+          { status: 400 }
+        );
+      }
+
+      storage_path = file.name;
+      image_hash = demoKey || undefined;
+      inMemoryMimeType = validation.mimeType || "image/jpeg";
+      const base64Data = fileBuffer.toString("base64");
+      inMemoryDataUrl = `data:${inMemoryMimeType};base64,${base64Data}`;
+    } else {
+      storage_path = demoKey;
+      image_hash = demoKey;
+    }
+  } else {
+    // 4. Handle JSON requests
+    const body = await request.json().catch(() => null);
+    const parseResult = extractRequestSchema.safeParse(body);
+
+    if (!parseResult.success) {
+      return NextResponse.json(
+        { error: "Invalid request payload", details: parseResult.error.format() },
+        { status: 400 }
+      );
+    }
+
+    storage_path = parseResult.data.storage_path;
+    image_hash = parseResult.data.image_hash;
+
+    // For non-demo private storage requests, require authentication and enforce user directory ownership
+    const isDemoQuery = Boolean(findDemoPrescriptionCache({ storage_path, image_hash }));
+    if (!isDemoQuery) {
+      if (!user) {
+        return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+      }
+      if (!storage_path.startsWith(`${user.id}/`)) {
+        return NextResponse.json({ error: "Forbidden storage_path" }, { status: 403 });
+      }
+    }
+  }
+
+  // 5. Duplicate check against existing prescriptions for this user
   let isDuplicate = false;
-  if (image_hash) {
+  if (user?.id && image_hash) {
     const { data: existingRx } = await supabase
       .from("prescriptions")
       .select("id")
@@ -160,14 +281,17 @@ export async function POST(request: NextRequest) {
   }
 
   // --------------------------------------------------------------------------
-  // 5. Demo Cache Path
+  // 6. Demo Cache Path
   // --------------------------------------------------------------------------
-  const matchedDemo = findDemoPrescriptionCache({ storage_path, image_hash });
+  // Uploaded files NEVER match synthetic demo presets unless demo_key was explicitly passed.
+  const matchedDemo = isFileUpload
+    ? (explicitDemoKey ? findDemoPrescriptionCache({ demo_key: explicitDemoKey }) : null)
+    : findDemoPrescriptionCache({ storage_path, image_hash, demo_key: explicitDemoKey || undefined });
   if (matchedDemo) {
     const effectiveHash = image_hash || matchedDemo.image_hash;
 
     // Check duplicate using demo hash if not already checked
-    if (!isDuplicate && effectiveHash) {
+    if (!isDuplicate && effectiveHash && user) {
       const { data: existingRx } = await supabase
         .from("prescriptions")
         .select("id")
@@ -244,27 +368,32 @@ export async function POST(request: NextRequest) {
       is_duplicate: isDuplicate,
     };
 
-    // Persist to prescriptions table
-    const { data: newPrescription, error: insertError } = await supabase
-      .from("prescriptions")
-      .insert({
-        patient_id: user.id,
-        image_url: storage_path,
-        image_hash: effectiveHash,
-        extracted_items: demoItems as unknown as Json,
-        trust_checks: computedTrustChecks,
-        confirmed_by_patient: false,
-      })
-      .select("id")
-      .single();
+    // Persist to prescriptions table if authenticated
+    let demoPrescriptionId = `demo-${matchedDemo.key}`;
+    if (user) {
+      const { data: newPrescription, error: insertError } = await supabase
+        .from("prescriptions")
+        .insert({
+          patient_id: user.id,
+          image_url: storage_path,
+          image_hash: effectiveHash,
+          extracted_items: demoItems as unknown as Json,
+          trust_checks: computedTrustChecks,
+          confirmed_by_patient: false,
+        })
+        .select("id")
+        .single();
 
-    if (insertError) {
-      console.warn("⚠️ Failed to persist demo prescription row:", insertError.message);
+      if (insertError) {
+        console.warn("⚠️ Failed to persist demo prescription row:", insertError.message);
+      } else if (newPrescription?.id) {
+        demoPrescriptionId = newPrescription.id;
+      }
     }
 
     const response = toDemoExtractResponse(
       { ...matchedDemo, items: demoItems },
-      newPrescription?.id || `demo-${matchedDemo.key}`
+      demoPrescriptionId
     );
     response.trust_checks = computedTrustChecks;
 
@@ -272,105 +401,310 @@ export async function POST(request: NextRequest) {
   }
 
   // --------------------------------------------------------------------------
-  // 6. Live Vision OCR Path (Non-cached)
+  // 7. Live Vision OCR Path (Non-cached)
   // --------------------------------------------------------------------------
-  // Create short-lived 300s signed URL using admin client
-  const adminClient = createAdminClient();
-  const objectPath = storage_path.replace(/^prescriptions\//, "");
+  let dataUrl = inMemoryDataUrl;
 
-  const { data: signedData, error: signedError } = await adminClient.storage
-    .from("prescriptions")
-    .createSignedUrl(objectPath, 300);
+  if (!dataUrl) {
+    // Create short-lived 300s signed URL using admin client
+    const adminClient = createAdminClient();
+    const objectPath = storage_path.replace(/^prescriptions\//, "");
 
-  if (signedError || !signedData?.signedUrl) {
+    const { data: signedData, error: signedError } = await adminClient.storage
+      .from("prescriptions")
+      .createSignedUrl(objectPath, 300);
+
+    if (signedError || !signedData?.signedUrl) {
+      return NextResponse.json(
+        { error: `Failed to create signed URL for image: ${signedError?.message || "Storage error"}` },
+        { status: 500 }
+      );
+    }
+
+    // Fetch the image from the signed URL and convert to base64 data URL
+    const imageResponse = await fetch(signedData.signedUrl);
+    if (!imageResponse.ok) {
+      return NextResponse.json(
+        { error: `Failed to download image from storage: ${imageResponse.statusText}` },
+        { status: 500 }
+      );
+    }
+
+    const rawContentType = imageResponse.headers.get("content-type") || "image/jpeg";
+    let mimeType = rawContentType.split(";")[0].trim() || "image/jpeg";
+    if (!mimeType || mimeType === "application/octet-stream") {
+      if (objectPath.endsWith(".pdf")) mimeType = "application/pdf";
+      else if (objectPath.endsWith(".png")) mimeType = "image/png";
+      else if (objectPath.endsWith(".webp")) mimeType = "image/webp";
+      else mimeType = "image/jpeg";
+    }
+
+    const arrayBuffer = await imageResponse.arrayBuffer();
+    fileBuffer = Buffer.from(arrayBuffer);
+    const base64Data = fileBuffer.toString("base64");
+    inMemoryMimeType = mimeType;
+    dataUrl = `data:${mimeType};base64,${base64Data}`;
+  }
+
+  // PDF inspection and safeguards (enforces <= 5 pages and no encryption)
+  const isPdf =
+    inMemoryMimeType === "application/pdf" ||
+    storage_path.toLowerCase().endsWith(".pdf");
+  let pdfExtractedText = "";
+
+  if (isPdf) {
+    if (!fileBuffer && dataUrl) {
+      const b64Part = dataUrl.split(",")[1];
+      if (b64Part) fileBuffer = Buffer.from(b64Part, "base64");
+    }
+    if (fileBuffer) {
+      const pdfInspection = inspectPdfDocument(fileBuffer);
+      if (!pdfInspection.isValid) {
+        return NextResponse.json(
+          { error: pdfInspection.errorMessage || "Invalid or encrypted PDF document" },
+          { status: 400 }
+        );
+      }
+      pdfExtractedText = pdfInspection.text;
+    }
+  }
+
+  // Check OCR credentials & resolve provider
+  const customVisionApiKey = process.env.VISION_LLM_API_KEY?.trim();
+  const openAiApiKey = process.env.OPENAI_API_KEY?.trim();
+  const geminiApiKey = process.env.GEMINI_API_KEY?.trim();
+
+  let provider: "custom" | "openai" | "gemini" | null = null;
+  if (customVisionApiKey) {
+    provider = "custom";
+  } else if (openAiApiKey) {
+    provider = "openai";
+  } else if (geminiApiKey) {
+    provider = "gemini";
+  }
+
+  if (!provider) {
     return NextResponse.json(
-      { error: `Failed to create signed URL for image: ${signedError?.message || "Storage error"}` },
-      { status: 500 }
+      {
+        prescription_id: `rx-unconfigured-${Date.now()}`,
+        from_demo_cache: false,
+        ocr_configured: false,
+        items: [],
+        trust_checks: {
+          date_valid: null,
+          patient_name_match: null,
+          is_duplicate: false,
+        },
+        error: "NO_OCR_API_KEY",
+        message:
+          "Vision OCR requires GEMINI_API_KEY, OPENAI_API_KEY, or VISION_LLM_API_KEY in .env.local. You can test end-to-end OCR with the 5 demo presets or enter medicines manually.",
+      },
+      { status: 200 }
     );
   }
-
-  // Fetch the image from the signed URL and convert to base64 data URL
-  const imageResponse = await fetch(signedData.signedUrl);
-  if (!imageResponse.ok) {
-    return NextResponse.json(
-      { error: `Failed to download image from storage: ${imageResponse.statusText}` },
-      { status: 500 }
-    );
-  }
-
-  const rawContentType = imageResponse.headers.get("content-type") || "image/jpeg";
-  let mimeType = rawContentType.split(";")[0].trim() || "image/jpeg";
-  if (!mimeType || mimeType === "application/octet-stream") {
-    if (objectPath.endsWith(".png")) mimeType = "image/png";
-    else if (objectPath.endsWith(".webp")) mimeType = "image/webp";
-    else mimeType = "image/jpeg";
-  }
-
-  const arrayBuffer = await imageResponse.arrayBuffer();
-  const base64Data = Buffer.from(arrayBuffer).toString("base64");
-  const dataUrl = `data:${mimeType};base64,${base64Data}`;
-
-  // Call Vision LLM using OpenAI SDK
-  if (!process.env.VISION_LLM_API_KEY) {
-    return NextResponse.json(
-      { error: "VISION_LLM_API_KEY is not configured on the server" },
-      { status: 500 }
-    );
-  }
-
-  const openai = new OpenAI({
-    apiKey: process.env.VISION_LLM_API_KEY,
-    baseURL: process.env.VISION_LLM_BASE_URL || undefined,
-  });
 
   const systemPrompt = `You are an expert Indian clinical prescription OCR AI assistant.
-Extract all prescribed medicines and clinical details from the provided prescription image.
+Extract all prescribed medicines and clinical details from the provided prescription document.
 Return a valid JSON object matching this schema:
 {
   "patient_name": string | null,
+  "doctor_name": string | null,
   "prescription_date": string | null (in YYYY-MM-DD format if visible),
   "medicines": [
     {
       "raw_name": string (brand name or active ingredient as written on prescription),
       "strength": string | null (e.g. "500mg", "625mg", "10mg"),
+      "dosage_form": string | null (e.g. "tablet", "capsule", "syrup"),
       "dosage_instructions": string | null (e.g. "1 tab BD x 5 days", "OD before food"),
       "duration": string | null (e.g. "5 days", "1 month"),
+      "quantity": number | null (total units or packs prescribed),
       "confidence": "high" | "amber" ("amber" if handwriting is difficult, messy, ambiguous, or partially obscured)
     }
   ]
 }
 Do not hallucinate medicines that are not clearly visible. Always output pure JSON.`;
 
-  const primaryModel = process.env.VISION_LLM_MODEL?.trim();
-  const defaultBackupChain = [
-    "gemini-3.1-flash-lite-preview",
-    "gemini-flash-lite-latest",
-    "gemini-3.1-flash-lite",
-    "gemini-flash-lite",
-  ];
-
-  const envList = process.env.VISION_LLM_MODELS
-    ? process.env.VISION_LLM_MODELS.split(",").map((m) => m.trim()).filter(Boolean)
-    : [];
-
-  const candidateModels =
-    envList.length > 0
-      ? Array.from(new Set(envList))
-      : Array.from(new Set([...(primaryModel ? [primaryModel] : []), ...defaultBackupChain]));
-
-  let completion: OpenAI.Chat.Completions.ChatCompletion | null = null;
+  let rawContent = "";
   const attemptErrors: string[] = [];
 
-  for (const candidateModel of candidateModels) {
-    try {
-      completion = await openai.chat.completions.create(
-        {
+  if (provider === "gemini") {
+    // Gemini native document & vision extraction
+    const candidateModels = Array.from(
+      new Set(
+        [
+          process.env.VISION_LLM_MODEL?.trim(),
+          ...(process.env.VISION_LLM_MODELS
+            ? process.env.VISION_LLM_MODELS.split(",").map((m) => m.trim())
+            : []),
+          "gemini-2.5-flash",
+          "gemini-1.5-flash",
+          "gemini-2.0-flash",
+        ].filter(Boolean) as string[]
+      )
+    );
+
+    const base64Data = fileBuffer
+      ? fileBuffer.toString("base64")
+      : dataUrl!.split(",")[1];
+    const mimeType = isPdf ? "application/pdf" : (inMemoryMimeType || "image/jpeg");
+
+    const ai = new GoogleGenAI({ apiKey: geminiApiKey! });
+
+    for (const candidateModel of candidateModels) {
+      try {
+        const response = await ai.models.generateContent({
           model: candidateModel,
-          messages: [
+          contents: [
             {
-              role: "system",
-              content: systemPrompt,
+              inlineData: {
+                data: base64Data,
+                mimeType,
+              },
             },
+            {
+              text: `${systemPrompt}\n\nExtract all prescribed medicines and clinical details from this prescription ${isPdf ? "PDF document" : "image"}.`,
+            },
+          ],
+          config: {
+            responseMimeType: "application/json",
+          },
+        });
+        rawContent = response.text || "{}";
+        console.log(`[OCR Model]: ${candidateModel}, provider: gemini`);
+        break;
+      } catch (geminiErr) {
+        const errMsg = geminiErr instanceof Error ? geminiErr.message : "Gemini error";
+        attemptErrors.push(`${candidateModel}: ${errMsg}`);
+      }
+    }
+  } else {
+    // OpenAI or Custom provider
+    const apiKey = provider === "custom" ? customVisionApiKey! : openAiApiKey!;
+    const baseURL = provider === "custom" ? process.env.VISION_LLM_BASE_URL : undefined;
+    const openai = new OpenAI({ apiKey, baseURL });
+
+    const customModels = process.env.VISION_LLM_MODELS
+      ? process.env.VISION_LLM_MODELS.split(",").map((m) => m.trim()).filter(Boolean)
+      : [];
+
+    const candidateModels =
+      provider === "custom"
+        ? Array.from(
+          new Set([process.env.VISION_LLM_MODEL?.trim() || "auto", ...customModels])
+        )
+        : Array.from(
+          new Set(
+            [
+              process.env.VISION_LLM_MODEL?.trim(),
+              ...(process.env.VISION_LLM_MODELS
+                ? process.env.VISION_LLM_MODELS.split(",").map((m) => m.trim())
+                : []),
+              "gpt-4o-mini",
+              "gpt-4o",
+            ].filter(Boolean) as string[]
+          )
+        );
+
+    const createChatCompletion = async (
+      model: string,
+      messages: OpenAI.Chat.Completions.ChatCompletionMessageParam[]
+    ) => {
+      try {
+        return await openai.chat.completions.create(
+          {
+            model,
+            messages,
+            response_format: { type: "json_object" },
+          },
+          { timeout: 30000 }
+        );
+      } catch (callErr) {
+        const errMsg = callErr instanceof Error ? callErr.message : "";
+        // If gateway rejects response_format parameter, retry once without it
+        if (
+          errMsg.toLowerCase().includes("response_format") ||
+          errMsg.toLowerCase().includes("json_object") ||
+          errMsg.toLowerCase().includes("unsupported")
+        ) {
+          return await openai.chat.completions.create(
+            {
+              model,
+              messages,
+            },
+            { timeout: 30000 }
+          );
+        }
+        throw callErr;
+      }
+    };
+
+    if (isPdf) {
+      if (pdfExtractedText && pdfExtractedText.trim().length > 0) {
+        for (const candidateModel of candidateModels) {
+          try {
+            const completion = await createChatCompletion(candidateModel, [
+              { role: "system", content: systemPrompt },
+              {
+                role: "user",
+                content: `Extract all prescribed medicines and clinical details from the following prescription document text:\n\n${pdfExtractedText}`,
+              },
+            ]);
+            rawContent = completion.choices[0]?.message?.content || "{}";
+            console.log(`[OCR Model]: ${completion.model}, provider: ${provider} (PDF text)`);
+            break;
+          } catch (llmError) {
+            const errMsg = llmError instanceof Error ? llmError.message : "LLM error";
+            attemptErrors.push(`${candidateModel}: ${errMsg}`);
+          }
+        }
+      } else {
+        // Scanned PDF with no digital text streams: attempt sending dataUrl as document image to gateway
+        let scannedPdfSucceeded = false;
+        for (const candidateModel of candidateModels) {
+          try {
+            const completion = await createChatCompletion(candidateModel, [
+              { role: "system", content: systemPrompt },
+              {
+                role: "user",
+                content: [
+                  {
+                    type: "text",
+                    text: "Extract all prescribed medicines, strengths, dosage instructions, prescription date, and patient name as structured JSON from this prescription document.",
+                  },
+                  {
+                    type: "image_url",
+                    image_url: { url: dataUrl! },
+                  },
+                ],
+              },
+            ]);
+            rawContent = completion.choices[0]?.message?.content || "{}";
+            console.log(`[OCR Model]: ${completion.model}, provider: ${provider} (PDF document)`);
+            scannedPdfSucceeded = true;
+            break;
+          } catch (llmError) {
+            const errMsg = llmError instanceof Error ? llmError.message : "LLM error";
+            attemptErrors.push(`${candidateModel}: ${errMsg}`);
+          }
+        }
+
+        if (!scannedPdfSucceeded) {
+          return NextResponse.json(
+            {
+              error: "SCANNED_PDF_UNSUPPORTED",
+              message:
+                "The uploaded PDF is a scanned image with no embedded text streams and the configured LLM gateway rejected document vision processing. Scanned PDF document OCR requires GEMINI_API_KEY, or please upload an image (JPG/PNG).",
+              details: attemptErrors,
+            },
+            { status: 422 }
+          );
+        }
+      }
+    } else {
+      for (const candidateModel of candidateModels) {
+        try {
+          const completion = await createChatCompletion(candidateModel, [
+            { role: "system", content: systemPrompt },
             {
               role: "user",
               content: [
@@ -380,24 +714,23 @@ Do not hallucinate medicines that are not clearly visible. Always output pure JS
                 },
                 {
                   type: "image_url",
-                  image_url: {
-                    url: dataUrl,
-                  },
+                  image_url: { url: dataUrl! },
                 },
               ],
             },
-          ],
-          response_format: { type: "json_object" },
-        },
-        { timeout: 15000 }
-      );
-      break;
-    } catch (llmError) {
-      const errorMsg = llmError instanceof Error ? llmError.message : "Unknown LLM error";
-      attemptErrors.push(`${candidateModel}: ${errorMsg}`);
+          ]);
+          rawContent = completion.choices[0]?.message?.content || "{}";
+          console.log(`[OCR Model]: ${completion.model}, provider: ${provider}`);
+          break;
+        } catch (llmError) {
+          const errMsg = llmError instanceof Error ? llmError.message : "LLM error";
+          attemptErrors.push(`${candidateModel}: ${errMsg}`);
+        }
+      }
     }
   }
-  if (!completion) {
+
+  if (!rawContent || rawContent.trim() === "") {
     return NextResponse.json(
       {
         error: "Vision OCR extraction failed across all fallback models",
@@ -407,18 +740,9 @@ Do not hallucinate medicines that are not clearly visible. Always output pure JS
     );
   }
 
-  // Log response.model and _routed_via to server console
-  console.log(
-    `[OCR Model]: ${completion.model}, routed_via: ${(completion as unknown as Record<string, unknown>)._routed_via ?? "direct"}`
-  );
-
-  // Parse structured JSON response
-  let rawContent = completion.choices[0]?.message?.content || "{}";
-  rawContent = rawContent.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/i, "").trim();
-
   let parsedJson: unknown;
   try {
-    parsedJson = JSON.parse(rawContent);
+    parsedJson = extractJsonFromLlmResponse(rawContent);
   } catch {
     return NextResponse.json(
       { error: "Failed to parse OCR response as JSON", raw: rawContent },
@@ -686,6 +1010,9 @@ Do not hallucinate medicines that are not clearly visible. Always output pure JS
       safety_flags: [],
       match_status: matchStatus,
       suggestions,
+      quantity: medItem.quantity ?? null,
+      dosage_form: medItem.dosage_form ?? null,
+      strength: medItem.strength ?? null,
     });
   }
 
@@ -719,29 +1046,33 @@ Do not hallucinate medicines that are not clearly visible. Always output pure JS
     is_duplicate: isDuplicate,
   };
 
-  // Insert row into prescriptions table
-  const { data: newPrescription, error: insertError } = await supabase
-    .from("prescriptions")
-    .insert({
-      patient_id: user.id,
-      image_url: storage_path,
-      image_hash: image_hash || null,
-      extracted_items: items as unknown as Json,
-      trust_checks: trustChecks,
-      confirmed_by_patient: false,
-    })
-    .select("id")
-    .single();
+  // Insert row into prescriptions table if authenticated
+  let savedPrescriptionId = `rx-${Date.now()}`;
+  if (user) {
+    const { data: newPrescription, error: insertError } = await supabase
+      .from("prescriptions")
+      .insert({
+        patient_id: user.id,
+        image_url: storage_path,
+        image_hash: image_hash || null,
+        extracted_items: items as unknown as Json,
+        trust_checks: trustChecks,
+        confirmed_by_patient: false,
+      })
+      .select("id")
+      .single();
 
-  if (insertError || !newPrescription) {
-    return NextResponse.json(
-      { error: `Failed to save prescription: ${insertError?.message || "Insert error"}` },
-      { status: 500 }
-    );
+    if (insertError || !newPrescription) {
+      return NextResponse.json(
+        { error: `Failed to save prescription: ${insertError?.message || "Insert error"}` },
+        { status: 500 }
+      );
+    }
+    savedPrescriptionId = newPrescription.id;
   }
 
   const response: ExtractResponse = {
-    prescription_id: newPrescription.id,
+    prescription_id: savedPrescriptionId,
     from_demo_cache: false,
     items,
     trust_checks: trustChecks,

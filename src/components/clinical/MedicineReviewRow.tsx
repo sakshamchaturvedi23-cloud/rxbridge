@@ -73,6 +73,12 @@ export interface ReviewRowState {
   alternativesLoading: boolean;
   alternativesGroup: SameSaltAlternativesGroup | null;
   selected_alternative_id: string | null; // null => keep prescribed brand
+
+  // Quantity completeness
+  quantity?: number | null;
+  quantity_unit?: string | null;
+  pack_count?: number | null;
+  needs_pharmacist_verification?: boolean;
 }
 
 interface MedicineReviewRowProps {
@@ -98,9 +104,8 @@ export function MedicineReviewRow({
   onUnconfirmRow,
   onSelectAlternative,
   onRemoveRow,
-}: Omit<MedicineReviewRowProps, "onUpdateMedicine"> & {
-  onUpdateMedicine?: (rowId: string, updated: Partial<ReviewRowState>) => void;
-}) {
+  onUpdateMedicine,
+}: MedicineReviewRowProps) {
   const [isSearchingCatalog, setIsSearchingCatalog] = useState(false);
   const [catalogQuery, setCatalogQuery] = useState("");
   const [catalogResults, setCatalogResults] = useState<MedicineSearchItem[]>([]);
@@ -335,9 +340,23 @@ export function MedicineReviewRow({
                 {row.duration && (
                   <span className="text-slate-500">Duration: {row.duration}</span>
                 )}
+                {row.quantity ? (
+                  <span className="font-medium text-slate-700 bg-slate-100 px-2 py-0.5 rounded text-xs">
+                    Qty: {row.quantity} {row.quantity_unit || "units"} {row.pack_count ? `(${row.pack_count} ${row.pack_count === 1 ? "pack" : "packs"})` : ""}
+                  </span>
+                ) : (
+                  <span className="text-amber-800 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded text-[11px] font-medium">
+                    Qty unconfirmed • Needs Pharmacist Verification
+                  </span>
+                )}
                 {row.mrp > 0 && (
                   <span className="font-semibold text-slate-900">
-                    MRP: ₹{row.mrp.toFixed(2)}
+                    MRP: ₹{((row.mrp || 0) * (row.pack_count || 1)).toFixed(2)}
+                    {row.pack_count && row.pack_count > 1 ? (
+                      <span className="text-[10px] font-normal text-slate-500 ml-1">
+                        (₹{row.mrp.toFixed(2)} / pack)
+                      </span>
+                    ) : null}
                   </span>
                 )}
               </div>
@@ -350,6 +369,38 @@ export function MedicineReviewRow({
                     &ldquo;{row.raw_text}&rdquo;
                   </span>
                 </p>
+              )}
+
+              {/* Quantity and dosage correction input when unconfirmed */}
+              {!row.isConfirmed && onUpdateMedicine && (
+                <div className="flex flex-wrap items-center gap-2 mt-2 pt-2 border-t border-slate-100 text-xs">
+                  <span className="text-slate-500 font-medium">Qty:</span>
+                  <input
+                    type="number"
+                    min="1"
+                    value={row.quantity ?? ""}
+                    placeholder="e.g. 30"
+                    onChange={(e) => {
+                      const val = e.target.value ? parseInt(e.target.value, 10) : null;
+                      onUpdateMedicine(row.temp_id, {
+                        quantity: val,
+                        pack_count: val && val > 0 ? Math.max(1, Math.ceil(val / 10)) : 1,
+                        needs_pharmacist_verification: !val || val <= 0,
+                      });
+                    }}
+                    className="w-16 rounded border border-slate-300 px-2 py-1 text-xs text-slate-800 focus:border-sky-500 focus:outline-hidden"
+                  />
+                  <span className="text-slate-500 font-medium">Dose/Instructions:</span>
+                  <input
+                    type="text"
+                    value={row.dose ?? ""}
+                    placeholder="e.g. 1 tab OD x 30 days"
+                    onChange={(e) => {
+                      onUpdateMedicine(row.temp_id, { dose: e.target.value });
+                    }}
+                    className="flex-1 min-w-[140px] rounded border border-slate-300 px-2 py-1 text-xs text-slate-800 focus:border-sky-500 focus:outline-hidden"
+                  />
+                </div>
               )}
             </div>
           </div>

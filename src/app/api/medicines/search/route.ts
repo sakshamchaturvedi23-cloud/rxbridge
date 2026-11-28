@@ -108,6 +108,7 @@ export async function GET(request: NextRequest) {
     return NextResponse.json(response);
   } catch (error) {
     const errorMsg = error instanceof Error ? error.message : "Internal search error";
+    console.error("[GET /api/medicines/search] Failure:", errorMsg);
     return NextResponse.json({ error: errorMsg }, { status: 500 });
   }
 }

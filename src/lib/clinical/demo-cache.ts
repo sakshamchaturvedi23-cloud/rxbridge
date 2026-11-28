@@ -34,7 +34,7 @@ export const DEMO_PRESCRIPTIONS: readonly DemoPrescription[] = [
     prescription_date: "2026-11-15",
     image_url: "/demo/demo-rx-1.jpg",
     image_hash: "hash-demo-rx-1",
-    match_patterns: ["demo-rx-1", "demo_rx_1", "demorx1", "demo-1", "demo1", "rx-1", "rx1"],
+    match_patterns: ["demo-rx-1", "demo_rx_1", "demorx1"],
     trust_checks: {
       date_valid: true,
       patient_name_match: true,
@@ -99,7 +99,7 @@ export const DEMO_PRESCRIPTIONS: readonly DemoPrescription[] = [
     prescription_date: "2026-11-18",
     image_url: "/demo/demo-rx-2.jpg",
     image_hash: "hash-demo-rx-2",
-    match_patterns: ["demo-rx-2", "demo_rx_2", "demorx2", "demo-2", "demo2", "rx-2", "rx2"],
+    match_patterns: ["demo-rx-2", "demo_rx_2", "demorx2"],
     trust_checks: {
       date_valid: true,
       patient_name_match: true,
@@ -156,7 +156,7 @@ export const DEMO_PRESCRIPTIONS: readonly DemoPrescription[] = [
     prescription_date: "2026-11-10",
     image_url: "/demo/demo-rx-3.jpg",
     image_hash: "hash-demo-rx-3",
-    match_patterns: ["demo-rx-3", "demo_rx_3", "demorx3", "demo-3", "demo3", "rx-3", "rx3"],
+    match_patterns: ["demo-rx-3", "demo_rx_3", "demorx3"],
     trust_checks: {
       date_valid: true,
       patient_name_match: true,
@@ -221,7 +221,7 @@ export const DEMO_PRESCRIPTIONS: readonly DemoPrescription[] = [
     prescription_date: "2026-11-19",
     image_url: "/demo/demo-rx-4.jpg",
     image_hash: "hash-demo-rx-4",
-    match_patterns: ["demo-rx-4", "demo_rx_4", "demorx4", "demo-4", "demo4", "rx-4", "rx4"],
+    match_patterns: ["demo-rx-4", "demo_rx_4", "demorx4"],
     trust_checks: {
       date_valid: true,
       patient_name_match: true,
@@ -286,7 +286,7 @@ export const DEMO_PRESCRIPTIONS: readonly DemoPrescription[] = [
     prescription_date: "2026-11-12",
     image_url: "/demo/demo-rx-5.jpg",
     image_hash: "hash-demo-rx-5",
-    match_patterns: ["demo-rx-5", "demo_rx_5", "demorx5", "demo-5", "demo5", "rx-5", "rx5"],
+    match_patterns: ["demo-rx-5", "demo_rx_5", "demorx5"],
     trust_checks: {
       date_valid: true,
       patient_name_match: true,
@@ -375,31 +375,50 @@ function normalizeIdentifier(raw: string): string {
  * - Object matching ExtractRequest: { storage_path?: string, image_hash?: string }
  */
 export function findDemoPrescriptionCache(
-  query?: string | { storage_path?: string | null; image_hash?: string | null } | null
+  query?:
+    | string
+    | {
+        storage_path?: string | null;
+        image_hash?: string | null;
+        demo_key?: string | null;
+      }
+    | null
 ): DemoPrescription | null {
   if (!query) return null;
 
   let pathValue: string | null = null;
   let hashValue: string | null = null;
+  let explicitDemoKey: string | null = null;
 
   if (typeof query === "string") {
     pathValue = query;
     hashValue = query;
+    explicitDemoKey = query;
   } else {
     pathValue = query.storage_path || null;
     hashValue = query.image_hash || null;
+    explicitDemoKey = query.demo_key || null;
+  }
+
+  // 1. Explicit demo key match (highest precedence)
+  if (explicitDemoKey) {
+    const cleanKey = explicitDemoKey.trim().toLowerCase();
+    const directMatch = DEMO_PRESCRIPTIONS.find(
+      (demo) => demo.key === cleanKey || demo.match_patterns.includes(cleanKey)
+    );
+    if (directMatch) return directMatch;
   }
 
   const cleanPath = pathValue ? normalizeIdentifier(pathValue) : "";
   const cleanHash = hashValue ? hashValue.trim().toLowerCase() : "";
 
   for (const demo of DEMO_PRESCRIPTIONS) {
-    // 1. Exact match on demo key
+    // 2. Exact match on demo key
     if (cleanPath === demo.key || cleanHash === demo.key) {
       return demo;
     }
 
-    // 2. Exact match on demo image hash
+    // 3. Exact match on demo image hash
     if (cleanHash && cleanHash === demo.image_hash.toLowerCase()) {
       return demo;
     }
@@ -407,14 +426,10 @@ export function findDemoPrescriptionCache(
       return demo;
     }
 
-    // 3. Match against configured filename/slug patterns
+    // 4. Exact match against configured filename/slug patterns (never partial/substring)
     for (const pattern of demo.match_patterns) {
       const lowerPattern = pattern.toLowerCase();
       if (cleanPath === lowerPattern || cleanHash === lowerPattern) {
-        return demo;
-      }
-      // Also match if pattern is a substring in filenames like "my-demo-rx-1.png"
-      if (cleanPath && cleanPath.includes(lowerPattern)) {
         return demo;
       }
     }
@@ -424,10 +439,17 @@ export function findDemoPrescriptionCache(
 }
 
 /**
- * Checks whether a storage path or hash matches any demo prescription.
+ * Checks whether a storage path, hash, or demo key matches any demo prescription.
  */
 export function isDemoPrescription(
-  query?: string | { storage_path?: string | null; image_hash?: string | null } | null
+  query?:
+    | string
+    | {
+        storage_path?: string | null;
+        image_hash?: string | null;
+        demo_key?: string | null;
+      }
+    | null
 ): boolean {
   return findDemoPrescriptionCache(query) !== null;
 }

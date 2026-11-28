@@ -636,6 +636,10 @@ export type Database = {
           inventory_id: string | null
           item_note: string | null
           item_status: string
+          needs_pharmacist_verification: boolean
+          pack_count: number
+          quantity: number | null
+          quantity_unit: string | null
           requested_medicine_id: string
           requested_qty: number
           reservation_id: string
@@ -652,6 +656,10 @@ export type Database = {
           inventory_id?: string | null
           item_note?: string | null
           item_status?: string
+          needs_pharmacist_verification?: boolean
+          pack_count?: number
+          quantity?: number | null
+          quantity_unit?: string | null
           requested_medicine_id: string
           requested_qty?: number
           reservation_id: string
@@ -668,6 +676,10 @@ export type Database = {
           inventory_id?: string | null
           item_note?: string | null
           item_status?: string
+          needs_pharmacist_verification?: boolean
+          pack_count?: number
+          quantity?: number | null
+          quantity_unit?: string | null
           requested_medicine_id?: string
           requested_qty?: number
           reservation_id?: string
