@@ -184,6 +184,18 @@ begin
       raise exception 'A non-empty status_reason is required when transitioning reservation to %',
         new.fulfilment_status;
     end if;
+
+    if new.fulfilment_status in ('cancelled', 'expired')
+       and exists (
+         select 1
+         from public.reservation_items ri
+         where ri.reservation_id = new.id
+           and ri.stock_deducted = false
+           and ri.stock_reserved_qty > 0
+       ) then
+      raise exception 'Cannot transition reservation % to % while reserved stock remains unreleased',
+        new.id, new.fulfilment_status;
+    end if;
   end if;
 
   -- C. Prevent pharmacist self-approval / self-fulfillment on own patient reservation
@@ -332,21 +344,9 @@ create trigger trg_sync_shop_inventory_in_stock
   for each row
   execute function public.sync_shop_inventory_in_stock();
 
-do $$
-begin
-  if not exists (
-    select 1 from pg_constraint
-    where conrelid = 'public.shop_inventory'::regclass
-      and conname = 'chk_shop_inventory_expiry_date_required'
-  ) then
-    alter table public.shop_inventory
-      add constraint chk_shop_inventory_expiry_date_required
-      check (expiry_date is not null) not valid;
-  end if;
-end $$;
-
--- One-time re-evaluation for existing inventory rows: treat NULL or expired dates
--- as unavailable & not in_stock so non-dispensable stock is excluded.
+-- 1. One-time re-evaluation BEFORE adding chk_shop_inventory_expiry_date_required:
+--    touches only is_available / in_stock so trg_sync_shop_inventory_in_stock does
+--    not hit a failing CHECK constraint on legacy NULL-expiry rows.
 update public.shop_inventory
 set
   is_available = case
@@ -359,8 +359,7 @@ set
     ) = true
     and is_archived = false
     and expiry_date is not null
-    and expiry_date > current_date,
-  updated_at = now()
+    and expiry_date > current_date
 where expiry_date is null
    or expiry_date <= current_date
    or in_stock is distinct from (
@@ -370,6 +369,20 @@ where expiry_date is null
      and expiry_date is not null
      and expiry_date > current_date
    );
+
+-- 2. Add NOT VALID constraint AFTER legacy rows have been flagged non-dispensable.
+do $$
+begin
+  if not exists (
+    select 1 from pg_constraint
+    where conrelid = 'public.shop_inventory'::regclass
+      and conname = 'chk_shop_inventory_expiry_date_required'
+  ) then
+    alter table public.shop_inventory
+      add constraint chk_shop_inventory_expiry_date_required
+      check (expiry_date is not null) not valid;
+  end if;
+end $$;
 
 drop policy if exists "inventory_public_verified_read" on public.shop_inventory;
 create policy "inventory_public_verified_read" on public.shop_inventory
@@ -440,6 +453,10 @@ begin
     or public.is_shop_member(v_inv.shop_id, array['owner', 'licensed_pharmacist'])
   ) then
     raise exception 'Unauthorized: caller must be an active owner or licensed_pharmacist of shop %', v_inv.shop_id;
+  end if;
+
+  if v_inv.expiry_date is null then
+    raise exception 'Cannot adjust stock on inventory item % because expiry_date is missing; set a valid expiry_date first', v_inv.id;
   end if;
 
   v_prev_qty := v_inv.quantity_on_hand;
@@ -736,6 +753,10 @@ begin
         and shop_id = v_res.shop_id;
 
       if found then
+        if v_inv.expiry_date is null then
+          raise exception 'Cannot reduce reservation hold on inventory item % because expiry_date is missing; set a valid expiry_date first', v_inv.id;
+        end if;
+
         v_atp := greatest(0, v_inv.quantity_on_hand - v_inv.quantity_reserved);
         v_release := least(-v_delta, v_inv.quantity_reserved);
 
@@ -905,6 +926,10 @@ begin
         and shop_id = v_res.shop_id;
 
       if found then
+        if v_inv.expiry_date is null then
+          raise exception 'Cannot release stock on inventory item % because expiry_date is missing; set a valid expiry_date first', v_inv.id;
+        end if;
+
         v_prev_atp := greatest(0, v_inv.quantity_on_hand - v_inv.quantity_reserved);
         v_release := least(v_item.stock_reserved_qty, v_inv.quantity_reserved);
 
@@ -1045,6 +1070,10 @@ begin
 
     if not found then
       raise exception 'Inventory item % not found in shop %', v_item.inventory_id, v_res.shop_id;
+    end if;
+
+    if v_inv.expiry_date is null then
+      raise exception 'Cannot fulfill stock on inventory item % because expiry_date is missing; set a valid expiry_date first', v_inv.id;
     end if;
 
     if v_inv.quantity_on_hand < v_item.approved_qty then

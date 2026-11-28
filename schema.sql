@@ -629,6 +629,18 @@ begin
       raise exception 'A non-empty status_reason is required when transitioning reservation to %',
         new.fulfilment_status;
     end if;
+
+    if new.fulfilment_status in ('cancelled', 'expired')
+       and exists (
+         select 1
+         from public.reservation_items ri
+         where ri.reservation_id = new.id
+           and ri.stock_deducted = false
+           and ri.stock_reserved_qty > 0
+       ) then
+      raise exception 'Cannot transition reservation % to % while reserved stock remains unreleased',
+        new.id, new.fulfilment_status;
+    end if;
   end if;
 
   if auth.uid() is not null and v_jwt_role <> 'service_role' and old.patient_id = auth.uid() then
@@ -757,6 +769,10 @@ begin
     or public.is_shop_member(v_inv.shop_id, array['owner', 'licensed_pharmacist'])
   ) then
     raise exception 'Unauthorized: caller must be an active owner or licensed_pharmacist of shop %', v_inv.shop_id;
+  end if;
+
+  if v_inv.expiry_date is null then
+    raise exception 'Cannot adjust stock on inventory item % because expiry_date is missing; set a valid expiry_date first', v_inv.id;
   end if;
 
   v_prev_qty := v_inv.quantity_on_hand;
@@ -1033,6 +1049,10 @@ begin
         and shop_id = v_res.shop_id;
 
       if found then
+        if v_inv.expiry_date is null then
+          raise exception 'Cannot reduce reservation hold on inventory item % because expiry_date is missing; set a valid expiry_date first', v_inv.id;
+        end if;
+
         v_atp := greatest(0, v_inv.quantity_on_hand - v_inv.quantity_reserved);
         v_release := least(-v_delta, v_inv.quantity_reserved);
 
@@ -1198,6 +1218,10 @@ begin
         and shop_id = v_res.shop_id;
 
       if found then
+        if v_inv.expiry_date is null then
+          raise exception 'Cannot release stock on inventory item % because expiry_date is missing; set a valid expiry_date first', v_inv.id;
+        end if;
+
         v_prev_atp := greatest(0, v_inv.quantity_on_hand - v_inv.quantity_reserved);
         v_release := least(v_item.stock_reserved_qty, v_inv.quantity_reserved);
 
@@ -1335,6 +1359,10 @@ begin
 
     if not found then
       raise exception 'Inventory item % not found in shop %', v_item.inventory_id, v_res.shop_id;
+    end if;
+
+    if v_inv.expiry_date is null then
+      raise exception 'Cannot fulfill stock on inventory item % because expiry_date is missing; set a valid expiry_date first', v_inv.id;
     end if;
 
     if v_inv.quantity_on_hand < v_item.approved_qty then
