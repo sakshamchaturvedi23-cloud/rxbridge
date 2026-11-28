@@ -138,8 +138,11 @@ export function findSplitCartCombinations(
     return [];
   }
 
+  const getMedById = options?.dataProvider?.getMedicineById ?? getMockMedicineById;
+  const matchMedForShop = options?.dataProvider?.matchMedicineForShop ?? matchMedicineForShop;
+
   // 5. Pre-fetch catalog medicines for all request items
-  const reqMeds = request.items.map((item) => getMockMedicineById(item.medicine_id));
+  const reqMeds = request.items.map((item) => getMedById(item.medicine_id));
   // If any requested medicine is missing from the catalog, no pair can fulfill it
   if (reqMeds.some((m) => m === null)) {
     return [];
@@ -153,7 +156,7 @@ export function findSplitCartCombinations(
     const shopQuotes: (MockQuotedMedicine | null)[] = [];
     for (let k = 0; k < request.items.length; k++) {
       const item = request.items[k];
-      const q = matchMedicineForShop(shop, item.medicine_id, {
+      const q = matchMedForShop(shop, item.medicine_id, {
         isNti: item.is_nti,
         compositionKey: item.composition_key,
         allowAlternative: item.allow_alternative,

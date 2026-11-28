@@ -10,8 +10,28 @@
  * 6. Enforcement of Schedule H pharmacist verification and NTI locks.
  */
 
-// Allow server-only package to resolve in the Node test runner.
+import { createRequire } from "node:module";
+import Module from "node:module";
+import path from "node:path";
+import test from "node:test";
+import assert from "node:assert/strict";
+
+// Allow server-only package to resolve in the Node test runner (falls back to Next's bundled empty stub).
 const nodeRequire = createRequire(import.meta.url);
+const internalModule = Module as unknown as {
+  _resolveFilename: (request: string, parent: unknown, isMain: boolean, options?: unknown) => string;
+};
+const origResolveFilename = internalModule._resolveFilename;
+internalModule._resolveFilename = function (request: string, parent: unknown, isMain: boolean, options?: unknown) {
+  if (request === "server-only") {
+    try {
+      return origResolveFilename.call(this, request, parent, isMain, options);
+    } catch {
+      return path.resolve(process.cwd(), "node_modules/next/dist/compiled/server-only/empty.js");
+    }
+  }
+  return origResolveFilename.call(this, request, parent, isMain, options);
+};
 
 try {
   const serverOnlyPath = nodeRequire.resolve("server-only");
@@ -23,12 +43,8 @@ try {
     exports: {},
   } as NodeModule;
 } catch {
-  // Module is already resolved or unavailable in this environment.
+  // Handled by _resolveFilename fallback above.
 }
-
-import { createRequire } from "node:module";
-import test from "node:test";
-import assert from "node:assert/strict";
 import type {
   CreateReservationRequest,
   CreateReservationItem,

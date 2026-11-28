@@ -337,12 +337,26 @@ test("POST /api/pharmacist/inventory supports catalog-linked & manual entries, l
   assert.equal(movementRows[0].movement_type, "initial_stock");
   assert.equal(movementRows[0].new_qty, 15);
 
+  // Null/missing expiry_date on create -> 400
+  const nullExpiryRes = await handleCreateInventory(
+    {
+      is_catalog_linked: false,
+      custom_brand_name: "No Expiry Med",
+      quantity_on_hand: 5,
+      expiry_date: null,
+      is_available: true,
+    },
+    resolver
+  );
+  assert.equal(nullExpiryRes.status, 400);
+
   // Duplicate active catalog medicine -> 409
   const dupRes = await handleCreateInventory(
     {
       is_catalog_linked: true,
       medicine_id: MED_ID,
       quantity_on_hand: 10,
+      expiry_date: "2028-01-01",
     },
     resolver
   );
@@ -416,6 +430,22 @@ test("PATCH enforces reserved stock floor, expired availability block, and soft-
     resolver
   );
   assert.equal(expiredAvailableRes.status, 400);
+
+  // Staff cannot adjust stock quantities -> 403
+  const staffResolver = async (): Promise<PharmacistContextResult> => ({
+    ok: true,
+    user: { id: USER_ID } as User,
+    shopId: SHOP_A_ID,
+    memberRole: "staff",
+    shop: MOCK_SHOP_A,
+    supabase,
+  });
+  const staffAdjustRes = await handlePatchInventoryById(
+    INV_A_ID,
+    { delta: 5, movement_type: "restock" },
+    staffResolver
+  );
+  assert.equal(staffAdjustRes.status, 403);
 
   // Valid restock via atomic RPC updates qty & logs movement
   const restockRes = await handlePatchInventoryById(

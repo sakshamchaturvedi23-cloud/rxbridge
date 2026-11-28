@@ -578,15 +578,26 @@ export function matchMedicineForShop(
     if (inStockGenerics.length > 0) {
       const bestGeneric = inStockGenerics[0];
       const isAlt = bestGeneric.id !== reqMed.id;
+      let effectivePackCount = packCount;
+      let effectiveNeedsVerif = needsVerification;
+      if (isAlt && options?.prescribedQuantity && options.prescribedQuantity > 0) {
+        const altPackInfo = calculateRequiredPacks(
+          options.prescribedQuantity,
+          options.quantityUnit,
+          bestGeneric.pack_size
+        );
+        effectivePackCount = altPackInfo.packCount;
+        effectiveNeedsVerif = altPackInfo.needsPharmacistVerification;
+      }
       return calculateQuotation(
         shop,
         reqMed,
         bestGeneric,
         isAlt,
-        packCount,
+        effectivePackCount,
         options?.prescribedQuantity,
         options?.quantityUnit,
-        needsVerification
+        effectiveNeedsVerif
       );
     }
 

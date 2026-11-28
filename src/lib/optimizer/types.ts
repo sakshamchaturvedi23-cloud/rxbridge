@@ -103,6 +103,25 @@ export interface SplitShopCandidate {
   stops: PlanStop[];
 }
 
+import type {
+  BhopalPharmacy,
+  MatchShopMedicineOptions,
+  MockMedicine,
+  MockQuotedMedicine,
+} from "./mock-data-provider";
+
+/**
+ * Pluggable data provider for the pharmacy optimizer (live Supabase or mock unit tests).
+ */
+export interface OptimizerDataProvider {
+  getMedicineById: (medicineId: string) => MockMedicine | null;
+  matchMedicineForShop: (
+    shop: BhopalPharmacy,
+    requestedMedicineId: string,
+    options?: MatchShopMedicineOptions
+  ) => MockQuotedMedicine | null;
+}
+
 /**
  * Configurable weights for scoring candidate plans in "best_balanced" mode.
  */

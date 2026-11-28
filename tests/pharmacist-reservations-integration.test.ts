@@ -503,6 +503,18 @@ function createSimEnv(initial?: Partial<SimState>) {
               reservation_id: resId,
             });
           }
+          if (typeof args.p_target_status === "string" && args.p_target_status) {
+            res.fulfilment_status = args.p_target_status;
+            const hasSub = items.some(
+              (it) =>
+                it.item_status === "substitute_approved" ||
+                it.item_status === "substitute_suggested"
+            );
+            res.order_status =
+              args.p_target_status === "partially_approved" || hasSub
+                ? "partial_substitute"
+                : "confirmed";
+          }
           return { data: { reservation_id: resId }, error: null };
         }
 
@@ -524,6 +536,13 @@ function createSimEnv(initial?: Partial<SimState>) {
               });
             }
             item.stock_reserved_qty = 0;
+          }
+          if (typeof args.p_target_status === "string" && args.p_target_status) {
+            res.fulfilment_status = args.p_target_status;
+            res.order_status = "declined";
+            if (typeof args.p_reason === "string" && args.p_reason.trim()) {
+              res.status_reason = args.p_reason.trim();
+            }
           }
           return { data: { reservation_id: resId }, error: null };
         }
@@ -555,6 +574,8 @@ function createSimEnv(initial?: Partial<SimState>) {
               reservation_id: resId,
             });
           }
+          res.fulfilment_status = "fulfilled";
+          res.order_status = "picked_up";
           return { data: { reservation_id: resId }, error: null };
         }
 
@@ -628,7 +649,7 @@ test("P1/P3 contract compatibility: POST /api/reservations rejects unverified sh
     shop_id: SHOP_B,
     prescription_id: null,
     plan_mode: "cheapest",
-    items: [{ requested_medicine_id: MED_OTC_ID, allow_alternative: true }],
+    items: [{ requested_medicine_id: MED_OTC_ID, allow_alternative: true, calculated_packs: 1 }],
   };
   const unverifiedRes = await handleCreatePatientReservation(
     unverifiedPayload,
@@ -639,15 +660,13 @@ test("P1/P3 contract compatibility: POST /api/reservations rejects unverified sh
   assert.equal(unverifiedRes.status, 403);
 
   // Create valid reservation for verified Shop A with Rx attached
-  const validPayload: CreateReservationRequest & {
-    items: Array<{ requested_medicine_id: string; allow_alternative: boolean; quantity?: number }>;
-  } = {
+  const validPayload: CreateReservationRequest = {
     shop_id: SHOP_A,
     prescription_id: RX_ID,
     plan_mode: "best_balanced",
     items: [
-      { requested_medicine_id: MED_OTC_ID, allow_alternative: true, quantity: 2 },
-      { requested_medicine_id: MED_RX_ID, allow_alternative: false, quantity: 1 },
+      { requested_medicine_id: MED_OTC_ID, allow_alternative: true, calculated_packs: 2 },
+      { requested_medicine_id: MED_RX_ID, allow_alternative: false, calculated_packs: 1 },
     ],
   };
 
@@ -697,7 +716,7 @@ test("Schedule H verification gate blocks reservation approval until Rx is verif
       shop_id: SHOP_A,
       prescription_id: RX_ID,
       plan_mode: "nearest",
-      items: [{ requested_medicine_id: MED_RX_ID, allow_alternative: false, quantity: 2 }],
+      items: [{ requested_medicine_id: MED_RX_ID, allow_alternative: false, calculated_packs: 2 }],
     },
     async () => env.patientClient,
     () => env.adminClient as unknown as ReturnType<typeof import("../src/lib/supabase/server").createAdminClient>,
@@ -735,7 +754,7 @@ test("Atomic stock reservation prevents oversell under concurrent requests, supp
     {
       shop_id: SHOP_A,
       plan_mode: "cheapest",
-      items: [{ requested_medicine_id: MED_OTC_ID, allow_alternative: true, quantity: 4 }],
+      items: [{ requested_medicine_id: MED_OTC_ID, allow_alternative: true, calculated_packs: 4 }],
     },
     async () => env.patientClient,
     () => env.adminClient as unknown as ReturnType<typeof import("../src/lib/supabase/server").createAdminClient>,
@@ -745,7 +764,7 @@ test("Atomic stock reservation prevents oversell under concurrent requests, supp
     {
       shop_id: SHOP_A,
       plan_mode: "cheapest",
-      items: [{ requested_medicine_id: MED_OTC_ID, allow_alternative: true, quantity: 4 }],
+      items: [{ requested_medicine_id: MED_OTC_ID, allow_alternative: true, calculated_packs: 4 }],
     },
     async () => env.patientClient,
     () => env.adminClient as unknown as ReturnType<typeof import("../src/lib/supabase/server").createAdminClient>,

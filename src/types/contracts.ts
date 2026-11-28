@@ -149,6 +149,7 @@ export interface PlanRequestItem {
 export interface PlanRequest {
   user_lat: number;
   user_lng: number;
+  prescription_id?: string | null;
   items: PlanRequestItem[];
 }
 

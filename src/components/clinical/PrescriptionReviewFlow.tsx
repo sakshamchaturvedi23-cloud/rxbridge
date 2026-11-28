@@ -103,7 +103,7 @@ export function PrescriptionReviewFlow({
         alternativesGroup: null,
         selected_alternative_id: null,
         quantity: item.quantity ?? null,
-        quantity_unit: null,
+        quantity_unit: (item as { quantity_unit?: string | null }).quantity_unit ?? null,
       };
     });
   });

@@ -43,6 +43,7 @@ import {
   formatFileSize,
   type SupportedPrescriptionFormat,
 } from "@/lib/clinical/file-validator";
+import { createClient } from "@/lib/supabase/client";
 import type { ExtractResponse } from "@/types/contracts";
 
 interface DemoPreset {
@@ -201,20 +202,88 @@ export function PrescriptionUploadCard({ className = "" }: { className?: string 
     setProcessingStep("Reading document and verifying security signatures...");
 
     try {
-      const formData = new FormData();
-      if (selectedFile) {
-        formData.append("file", selectedFile);
-      }
-      if (selectedDemoKey) {
-        formData.append("demo_key", selectedDemoKey);
-      }
+      let res: Response;
 
-      setProcessingStep("Extracting medicines with Clinical Vision OCR...");
+      if (selectedFile && !selectedDemoKey) {
+        let uploadedStoragePath: string | null = null;
+        let computedImageHash: string | undefined = undefined;
 
-      const res = await fetch("/api/extract", {
-        method: "POST",
-        body: formData,
-      });
+        try {
+          const supabase = createClient();
+          const {
+            data: { user },
+          } = await supabase.auth.getUser();
+
+          if (user) {
+            setProcessingStep("Uploading prescription to private encrypted storage...");
+            const safeName = selectedFile.name.replace(/[^a-zA-Z0-9._-]/g, "_");
+            const objectPath = `${user.id}/${Date.now()}-${safeName}`;
+            const { error: uploadError } = await supabase.storage
+              .from("prescriptions")
+              .upload(objectPath, selectedFile, {
+                upsert: false,
+                contentType: selectedFile.type || undefined,
+              });
+
+            if (uploadError) {
+              throw new Error(
+                `Failed to upload prescription to private storage: ${uploadError.message}`
+              );
+            }
+
+            uploadedStoragePath = objectPath;
+            if (typeof window !== "undefined" && window.crypto?.subtle) {
+              const buf = await selectedFile.arrayBuffer();
+              const hashBuf = await window.crypto.subtle.digest("SHA-256", buf);
+              computedImageHash = Array.from(new Uint8Array(hashBuf))
+                .map((b) => b.toString(16).padStart(2, "0"))
+                .join("");
+            }
+          }
+        } catch (storageErr) {
+          if (
+            storageErr instanceof Error &&
+            storageErr.message.startsWith("Failed to upload prescription")
+          ) {
+            throw storageErr;
+          }
+          // Unauthenticated or unconfigured client: fall back to direct multipart extraction
+        }
+
+        setProcessingStep("Extracting medicines with Clinical Vision OCR...");
+        if (uploadedStoragePath) {
+          res = await fetch("/api/extract", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              storage_path: uploadedStoragePath,
+              ...(computedImageHash ? { image_hash: computedImageHash } : {}),
+            }),
+          });
+        } else {
+          const formData = new FormData();
+          formData.append("file", selectedFile);
+          res = await fetch("/api/extract", {
+            method: "POST",
+            body: formData,
+          });
+        }
+      } else {
+        const formData = new FormData();
+        if (selectedFile) {
+          formData.append("file", selectedFile);
+        }
+        if (selectedDemoKey) {
+          formData.append("demo_key", selectedDemoKey);
+        }
+
+        setProcessingStep("Extracting medicines with Clinical Vision OCR...");
+
+        res = await fetch("/api/extract", {
+          method: "POST",
+          body: formData,
+        });
+      }
 
       if (!res.ok) {
         const errorData = await res.json().catch(() => ({}));
@@ -240,6 +309,7 @@ export function PrescriptionUploadCard({ className = "" }: { className?: string 
 
       // Store in sessionStorage for seamless handoff to /review
       if (typeof window !== "undefined" && window.sessionStorage) {
+        sessionStorage.removeItem("rxbridge_manual_entry");
         sessionStorage.setItem("rxbridge_extracted_prescription", JSON.stringify(extractResponse));
         if (filePreviewUrl) {
           sessionStorage.setItem("rxbridge_prescription_preview", filePreviewUrl);
@@ -261,7 +331,8 @@ export function PrescriptionUploadCard({ className = "" }: { className?: string 
 
   const handleManualEntryFallback = () => {
     if (typeof window !== "undefined" && window.sessionStorage) {
-      // Clear any previous prescription so review loads in fresh manual search mode
+      // Clear any previous prescription so review loads in fresh empty manual search mode
+      sessionStorage.setItem("rxbridge_manual_entry", "1");
       sessionStorage.removeItem("rxbridge_extracted_prescription");
       sessionStorage.removeItem("rxbridge_prescription_preview");
     }

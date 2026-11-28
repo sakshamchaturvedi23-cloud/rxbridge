@@ -27,6 +27,7 @@ import {
 } from "./mock-data-provider";
 import { calculateHaversineDistance, isValidCoordinate } from "./distance";
 import type {
+  OptimizerDataProvider,
   PlanRequest,
   PlanStop,
   QuotedItem,
@@ -40,6 +41,10 @@ export interface EvaluateShopOptions {
    * In normal fulfillment modes, this must remain false or undefined.
    */
   exploreGenericAlternatives?: boolean;
+  /**
+   * Optional pluggable data provider (e.g. live Supabase inventory).
+   */
+  dataProvider?: OptimizerDataProvider;
 }
 
 /**
@@ -86,9 +91,12 @@ export function evaluateShopForPlan(
   let rawStopSubtotal = 0;
   let rawTotalSavings = 0;
 
+  const getMedById = options?.dataProvider?.getMedicineById ?? getMockMedicineById;
+  const matchMedForShop = options?.dataProvider?.matchMedicineForShop ?? matchMedicineForShop;
+
   // 4. Iterate through requested line items independently
   for (const item of request.items) {
-    const reqMed = getMockMedicineById(item.medicine_id);
+    const reqMed = getMedById(item.medicine_id);
 
     // If medicine is unknown in the catalog, it cannot be matched anywhere
     if (!reqMed) {
@@ -103,7 +111,7 @@ export function evaluateShopForPlan(
       needs_pharmacist_verification?: boolean;
     };
 
-    const quote = matchMedicineForShop(shop, item.medicine_id, {
+    const quote = matchMedForShop(shop, item.medicine_id, {
       isNti: item.is_nti,
       compositionKey: item.composition_key,
       allowAlternative: item.allow_alternative,

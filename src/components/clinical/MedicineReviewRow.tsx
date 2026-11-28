@@ -384,8 +384,8 @@ export function MedicineReviewRow({
                       const val = e.target.value ? parseInt(e.target.value, 10) : null;
                       onUpdateMedicine(row.temp_id, {
                         quantity: val,
-                        pack_count: val && val > 0 ? Math.max(1, Math.ceil(val / 10)) : 1,
-                        needs_pharmacist_verification: !val || val <= 0,
+                        pack_count: undefined,
+                        needs_pharmacist_verification: true,
                       });
                     }}
                     className="w-16 rounded border border-slate-300 px-2 py-1 text-xs text-slate-800 focus:border-sky-500 focus:outline-hidden"

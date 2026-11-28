@@ -486,7 +486,7 @@ export async function handleVerifyPrescription(
   // Load read-only prescription items for clinical integrity & NTI checks
   const { data: rxRow, error: rxErr } = await ctx.supabase
     .from("prescriptions")
-    .select("id, extracted_items")
+    .select("id, patient_id, extracted_items")
     .eq("id", idParse.data)
     .maybeSingle();
 
@@ -497,7 +497,42 @@ export async function handleVerifyPrescription(
     );
   }
 
+  if (rxRow.patient_id === ctx.user.id) {
+    return NextResponse.json(
+      {
+        error: "Pharmacists cannot verify their own prescription.",
+        code: "SELF_APPROVAL_FORBIDDEN",
+      },
+      { status: 403 }
+    );
+  }
+
   const extractedItems = parseExtractedItems(rxRow.extracted_items);
+
+  if (targetStatus === "partially_verified") {
+    const hasApprovedItem = parsed.data.item_decisions.some((d) => d.verified && !d.clarification_needed);
+    if (parsed.data.item_decisions.length === 0 || !hasApprovedItem) {
+      return NextResponse.json(
+        {
+          error: "Partial verification requires at least one explicitly approved item in item_decisions.",
+          code: "ITEM_DECISIONS_REQUIRED",
+        },
+        { status: 400 }
+      );
+    }
+  }
+
+  // Also load linked reservation_items so manually added medicines on /review can be verified
+  let linkedReservationMedicineIds = new Set<string>();
+  if (link.reservation?.id) {
+    const { data: resItems } = await ctx.supabase
+      .from("reservation_items")
+      .select("requested_medicine_id")
+      .eq("reservation_id", link.reservation.id);
+    linkedReservationMedicineIds = new Set(
+      (resItems ?? []).map((ri) => ri.requested_medicine_id)
+    );
+  }
 
   // Enforce NTI non-substitution & prevent silent changes to medicine identity/strength/form
   const normalizedItemDecisions: PrescriptionVerificationItemDecision[] = [];
@@ -511,7 +546,11 @@ export async function handleVerifyPrescription(
       return origBrand && origBrand === itemDec.medicine_name.trim().toLowerCase();
     });
 
-    if (!matchedPrescribed && extractedItems.length > 0) {
+    const matchedLinkedReservationItem = Boolean(
+      itemDec.medicine_id && linkedReservationMedicineIds.has(itemDec.medicine_id)
+    );
+
+    if (!matchedPrescribed && !matchedLinkedReservationItem && extractedItems.length > 0) {
       return NextResponse.json(
         {
           error: `Clinical integrity check failed: '${itemDec.medicine_name}' does not match any prescribed item on the original prescription.`,
