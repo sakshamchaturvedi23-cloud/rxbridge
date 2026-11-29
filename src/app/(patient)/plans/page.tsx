@@ -309,23 +309,23 @@ export default function PlansPage() {
   // Missing or invalid session request state
   if (noRequestFound) {
     return (
-      <div className="min-h-screen bg-slate-50/60 py-8 px-4 sm:px-6 lg:px-8">
+      <div className="min-h-screen bg-[var(--bg-canvas)] py-8 px-4 sm:px-6 lg:px-8 text-[var(--text-primary)]">
         <div className="max-w-2xl mx-auto pt-12 space-y-6">
-          <div className="rounded-2xl border border-slate-200 bg-white p-8 text-center space-y-4 shadow-sm">
-            <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-amber-100 text-amber-700">
+          <div className="rounded-2xl border border-white/[0.08] bg-[#11151c] p-8 text-center space-y-4 shadow-sm">
+            <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-amber-400/10 text-amber-400">
               <AlertTriangle className="h-7 w-7" />
             </div>
-            <h2 className="text-xl font-bold text-slate-900">
+            <h2 className="text-xl font-bold text-white">
               No Prescription Plan Found
             </h2>
-            <p className="text-sm text-slate-600 max-w-md mx-auto leading-relaxed">
+            <p className="text-sm text-slate-400 max-w-md mx-auto leading-relaxed">
               No confirmed medicines were found in your current session. Please review and
               confirm your prescription medicines first to generate pharmacy plans.
             </p>
             <div className="pt-2">
               <Link
                 href="/review"
-                className="inline-flex items-center gap-2 rounded-xl bg-emerald-600 px-6 py-2.5 text-sm font-semibold text-white shadow-md hover:bg-emerald-700 transition-colors"
+                className="inline-flex items-center gap-2 rounded-xl bg-emerald-400 px-6 py-2.5 text-sm font-semibold text-[#07130f] shadow-md hover:bg-emerald-300 transition-colors"
               >
                 <ArrowLeft className="h-4 w-4" /> Go to Prescription Review
               </Link>
@@ -342,7 +342,7 @@ export default function PlansPage() {
   );
 
   return (
-    <div className="min-h-screen bg-slate-50/60 py-8 px-4 sm:px-6 lg:px-8">
+    <div className="min-h-screen bg-[var(--bg-canvas)] py-8 px-4 sm:px-6 lg:px-8 text-[var(--text-primary)]">
       <div className="max-w-4xl mx-auto space-y-6">
         {/* Navigation Breadcrumb */}
         <div className="flex items-center justify-between">
@@ -353,11 +353,11 @@ export default function PlansPage() {
                 router.push("/review");
               });
             }}
-            className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-500 hover:text-slate-800 transition-colors cursor-pointer"
+            className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-400 hover:text-white transition-colors cursor-pointer"
           >
             <ArrowLeft className="h-3.5 w-3.5" /> Back to Review
           </button>
-          <span className="text-xs text-slate-400 flex items-center gap-1">
+          <span className="text-xs text-slate-500 flex items-center gap-1">
             <FileText className="h-3.5 w-3.5" /> P3 Pharmacy Optimizer
           </span>
         </div>
@@ -793,21 +793,45 @@ export default function PlansPage() {
 
             {/* Unmatched Medicines Alert */}
             {planResponse.unmatched_medicine_ids.length > 0 && (
-              <div className="rounded-2xl border border-amber-200 bg-amber-50 p-5 space-y-2 shadow-xs">
-                <div className="flex items-start gap-2.5">
-                  <AlertTriangle className="h-5 w-5 text-amber-600 shrink-0 mt-0.5" />
-                  <div>
-                    <h4 className="text-sm font-bold text-amber-900">
+              <div className="rounded-2xl border border-amber-500/30 bg-amber-500/10 p-5 space-y-3 shadow-xs">
+                <div className="flex items-start gap-3">
+                  <AlertTriangle className="h-5 w-5 text-amber-400 shrink-0 mt-0.5" />
+                  <div className="space-y-2 flex-1">
+                    <h4 className="text-sm font-bold text-amber-200">
                       Unmatched Medicines ({planResponse.unmatched_medicine_ids.length})
                     </h4>
-                    <p className="text-xs text-amber-800 mt-1 leading-relaxed">
-                      The following medicine IDs could not be completely fulfilled within the 2-stop limit across available Bhopal pharmacies:
+                    <p className="text-xs text-slate-300 leading-relaxed">
+                      The following prescribed medicines could not be fully fulfilled within the 2-stop limit across available Bhopal pharmacies:
                     </p>
-                    <ul className="mt-2 list-disc list-inside text-xs font-mono text-amber-900 space-y-0.5">
-                      {planResponse.unmatched_medicine_ids.map((id) => (
-                        <li key={id}>{id}</li>
-                      ))}
-                    </ul>
+                    <div className="space-y-2 pt-1">
+                      {planResponse.unmatched_medicine_ids.map((id) => {
+                        const reqItem = planRequest?.items.find((it) => it.medicine_id === id);
+                        const displayName = reqItem?.brand_name || reqItem?.composition_key || id;
+                        const saltDisplay = reqItem?.composition_key ? `Salt: ${reqItem.composition_key}` : null;
+                        const isNti = Boolean(reqItem?.is_nti);
+                        const reason = isNti
+                          ? "Narrow Therapeutic Index (NTI) drug — exact prescribed brand required by law, but out of stock across nearby verified pharmacies."
+                          : "Out of stock across nearby verified pharmacies in Bhopal within 2 stops.";
+
+                        return (
+                          <div
+                            key={id}
+                            className="rounded-xl border border-white/[0.08] bg-[#11151c] p-3.5 text-xs space-y-1.5"
+                          >
+                            <div className="flex items-center justify-between">
+                              <span className="font-semibold text-white capitalize">{displayName}</span>
+                              <span className="rounded bg-amber-500/20 text-amber-300 border border-amber-500/30 px-2 py-0.5 text-[10px] font-medium">
+                                {isNti ? "NTI Clinical Lock" : "Stock Unavailable"}
+                              </span>
+                            </div>
+                            {saltDisplay && (
+                              <p className="text-[11px] text-slate-400 font-mono">{saltDisplay}</p>
+                            )}
+                            <p className="text-[11px] text-amber-300/90 leading-relaxed">{reason}</p>
+                          </div>
+                        );
+                      })}
+                    </div>
                   </div>
                 </div>
               </div>

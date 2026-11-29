@@ -11,6 +11,7 @@ import type { PlanMode, PlanRequest, StockSource } from "@/types/contracts";
 import { isValidCoordinate } from "./distance";
 import {
   calculateRequiredPacks,
+  getMockShops,
   isClinicallyEquivalentForGenericSubstitution,
   type BhopalPharmacy,
   type MatchShopMedicineOptions,
@@ -266,7 +267,8 @@ export async function loadLiveOptimizerContext(
   modes: readonly PlanMode[]
 ): Promise<{
   shops: BhopalPharmacy[];
-  dataProvider: OptimizerDataProvider;
+  dataProvider?: OptimizerDataProvider;
+  isFallbackSimulated?: boolean;
 }> {
   let supabase;
   try {
@@ -423,11 +425,24 @@ export async function loadLiveOptimizerContext(
     inventoryRows = (invData ?? []) as LiveShopInventoryRow[];
   }
 
+  // Graceful fallback: If Supabase returns 0 verified shops or 0 matching inventory rows
+  if (shops.length === 0 || inventoryRows.length === 0) {
+    console.warn(
+      `[loadLiveOptimizerContext] Supabase returned ${shops.length} verified shops and ${inventoryRows.length} inventory rows for candidate medicines. Falling back to simulated Bhopal stock.`
+    );
+    return {
+      shops: getMockShops(),
+      dataProvider: undefined,
+      isFallbackSimulated: true,
+    };
+  }
+
   return {
     shops,
     dataProvider: buildSupabaseOptimizerProvider({
       medicines: allMedicines,
       inventoryRows,
     }),
+    isFallbackSimulated: false,
   };
 }

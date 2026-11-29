@@ -29,6 +29,7 @@ import {
 
 const planItemSchema = z.object({
   medicine_id: z.string().uuid("Invalid medicine_id: must be a valid UUID"),
+  brand_name: z.string().nullable().optional(),
   composition_key: z.string().min(1, "composition_key is required"),
   allow_alternative: z.boolean(),
   is_nti: z.boolean(),
@@ -96,6 +97,7 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     user_lng: validated.user_lng,
     items: validated.items.map((it) => ({
       medicine_id: it.medicine_id,
+      brand_name: it.brand_name,
       composition_key: it.composition_key,
       allow_alternative: it.allow_alternative,
       is_nti: it.is_nti,
@@ -131,11 +133,14 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
         planRequest,
         {
           ...options,
-          dataProvider: liveCtx.dataProvider,
+          ...(liveCtx.dataProvider ? { dataProvider: liveCtx.dataProvider } : {}),
         }
       );
+      const dataSource = liveCtx.isFallbackSimulated
+        ? "simulated_stock"
+        : "supabase_live";
       return NextResponse.json(
-        { ...result, data_source: "supabase_live" },
+        { ...result, data_source: dataSource },
         { status: 200 }
       );
     }

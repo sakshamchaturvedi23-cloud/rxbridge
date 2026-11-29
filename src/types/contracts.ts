@@ -121,6 +121,7 @@ export function confirmedMedicinesToPlanItems(
 ): PlanRequest["items"] {
   return medicines.map((m) => ({
     medicine_id: m.selected_alternative_id || m.medicine_id,
+    brand_name: m.selected_alternative_brand_name || m.brand_name,
     composition_key: m.composition_key,
     allow_alternative: !m.is_nti && Boolean(m.selected_alternative_id),
     is_nti: m.is_nti,
@@ -137,6 +138,7 @@ export function confirmedMedicinesToPlanItems(
 
 export interface PlanRequestItem {
   medicine_id: string;
+  brand_name?: string | null;
   composition_key: string;
   allow_alternative: boolean;
   is_nti: boolean;

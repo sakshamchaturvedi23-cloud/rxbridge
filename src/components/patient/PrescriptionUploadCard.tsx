@@ -342,12 +342,12 @@ export function PrescriptionUploadCard({ className = "" }: { className?: string 
   return (
     <div className={`space-y-6 ${className}`}>
       {/* Upload Box */}
-      <div className="rounded-2xl border border-slate-200 bg-white p-6 sm:p-8 shadow-sm space-y-6">
+      <div className="rounded-2xl border border-white/[0.08] bg-[#11151c] p-6 sm:p-8 shadow-sm space-y-6">
         <div>
-          <h2 className="text-xl font-bold text-slate-900 tracking-tight">
+          <h2 className="text-xl font-bold text-white tracking-tight">
             Upload Patient Prescription
           </h2>
-          <p className="text-xs text-slate-500 mt-1">
+          <p className="text-xs text-slate-400 mt-1">
             Supports JPG, JPEG, PNG photos and multi-page PDF documents (up to 4 MB).
           </p>
         </div>
@@ -360,8 +360,8 @@ export function PrescriptionUploadCard({ className = "" }: { className?: string 
           onClick={() => fileInputRef.current?.click()}
           className={`relative rounded-2xl border-2 border-dashed p-8 text-center transition-all cursor-pointer ${
             isDragging
-              ? "border-emerald-500 bg-emerald-50/50 scale-[1.01]"
-              : "border-slate-300 hover:border-emerald-400 bg-slate-50/50 hover:bg-slate-50"
+              ? "border-emerald-500 bg-emerald-500/10 scale-[1.01]"
+              : "border-slate-700 hover:border-emerald-400 bg-[#0d1016] hover:bg-[#151a23]"
           }`}
         >
           <input
@@ -376,7 +376,7 @@ export function PrescriptionUploadCard({ className = "" }: { className?: string 
             }}
           />
 
-          <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-emerald-100 text-emerald-700 shadow-xs">
+          <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-emerald-400/10 text-emerald-400 shadow-xs">
             <UploadCloud className="h-7 w-7" />
           </div>
 
@@ -537,17 +537,17 @@ export function PrescriptionUploadCard({ className = "" }: { className?: string 
       </div>
 
       {/* 5 Clinical Demo Prescriptions Showcase */}
-      <div className="rounded-2xl border border-slate-200 bg-white p-6 sm:p-8 shadow-sm space-y-4">
+      <div className="rounded-2xl border border-white/[0.08] bg-[#11151c] p-6 sm:p-8 shadow-sm space-y-4">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2">
-            <Sparkles className="h-4 w-4 text-indigo-600" />
-            <h3 className="text-sm font-bold text-slate-900 uppercase tracking-wider">
+            <Sparkles className="h-4 w-4 text-emerald-400" />
+            <h3 className="text-sm font-bold text-white uppercase tracking-wider">
               Quick Test Demo Prescriptions (1-Click)
             </h3>
           </div>
-          <span className="text-[11px] text-slate-400">Offline Verified Caches</span>
+          <span className="text-[11px] text-slate-500">Offline Verified Caches</span>
         </div>
-        <p className="text-xs text-slate-500">
+        <p className="text-xs text-slate-400">
           Select any of the 5 realistic clinical cases to test end-to-end OCR extraction, fuzzy catalog matching, and substitution safety without uploading files.
         </p>
 
@@ -560,29 +560,29 @@ export function PrescriptionUploadCard({ className = "" }: { className?: string 
                 onClick={() => handleSelectDemoPreset(demo)}
                 className={`rounded-xl border p-4 transition-all cursor-pointer space-y-2 ${
                   isSelected
-                    ? "border-indigo-400 bg-indigo-50/50 shadow-xs ring-2 ring-indigo-200"
-                    : "border-slate-200 bg-slate-50/50 hover:border-slate-300 hover:bg-white"
+                    ? "border-emerald-400 bg-emerald-500/10 shadow-xs ring-2 ring-emerald-500/30"
+                    : "border-white/[0.06] bg-[#0d1016] hover:border-white/[0.12] hover:bg-[#151a23]"
                 }`}
               >
                 <div className="flex items-start justify-between gap-2">
                   <div>
-                    <span className="text-xs font-bold text-slate-900 block">
+                    <span className="text-xs font-bold text-slate-200 block">
                       {demo.patientName}
                     </span>
                     <span className="text-[10px] text-slate-500 block">{demo.doctorName}</span>
                   </div>
                   {demo.hasNti ? (
-                    <span className="rounded bg-amber-100 px-1.5 py-0.2 text-[9px] font-bold text-amber-800 shrink-0">
+                    <span className="rounded bg-amber-400/10 border border-amber-400/20 px-1.5 py-0.2 text-[9px] font-bold text-amber-300 shrink-0">
                       NTI Locked
                     </span>
                   ) : (
-                    <span className="rounded bg-emerald-100 px-1.5 py-0.2 text-[9px] font-bold text-emerald-800 shrink-0">
+                    <span className="rounded bg-emerald-400/10 border border-emerald-400/20 px-1.5 py-0.2 text-[9px] font-bold text-emerald-300 shrink-0">
                       {demo.medicines.length} Meds
                     </span>
                   )}
                 </div>
 
-                <div className="text-[11px] text-indigo-700 font-semibold">{demo.condition}</div>
+                <div className="text-[11px] text-emerald-400 font-semibold">{demo.condition}</div>
 
                 <div className="text-[10px] text-slate-600 line-clamp-2">
                   {demo.medicines.join(" • ")}

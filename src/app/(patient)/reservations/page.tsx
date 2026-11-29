@@ -148,36 +148,36 @@ export default function PatientReservationsPage() {
   }
 
   return (
-    <div className="min-h-screen bg-slate-50/60 py-8 px-4 sm:px-6 lg:px-8">
+    <div className="min-h-screen bg-[var(--bg-canvas)] py-8 px-4 sm:px-6 lg:px-8 text-[var(--text-primary)]">
       <div className="max-w-4xl mx-auto space-y-6">
         <div className="flex items-center justify-between">
           <Link
             href="/plans"
-            className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-500 hover:text-slate-800"
+            className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-400 hover:text-white"
           >
             <ArrowLeft className="h-3.5 w-3.5" /> Back to Plans
           </Link>
           <button
             type="button"
             onClick={() => void loadReservations()}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.1] bg-[#11151c] px-3 py-1.5 text-xs font-semibold text-slate-300 hover:bg-white/5 cursor-pointer"
           >
             <RefreshCw className="h-3.5 w-3.5" /> Refresh
           </button>
         </div>
 
-        <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
-          <h1 className="text-xl font-bold text-slate-900">
+        <div className="rounded-2xl border border-white/[0.08] bg-[#11151c] p-6 shadow-sm">
+          <h1 className="text-xl font-bold text-white">
             My Pharmacy Reservations
           </h1>
-          <p className="text-xs text-slate-500 mt-1">
+          <p className="text-xs text-slate-400 mt-1">
             Each pharmacy stop is tracked independently. Pharmacist prescription verification and stock confirmation happen per shop.
           </p>
         </div>
 
         {loading ? (
-          <div className="rounded-2xl border border-slate-200 bg-white p-10 text-center">
-            <Loader2 className="h-6 w-6 animate-spin text-emerald-600 mx-auto" />
+          <div className="rounded-2xl border border-white/[0.08] bg-[#11151c] p-10 text-center">
+            <Loader2 className="h-6 w-6 animate-spin text-emerald-400 mx-auto" />
           </div>
         ) : error ? (
           <div className="rounded-2xl border border-amber-200 bg-amber-50 p-5 text-xs text-amber-900 flex items-center gap-2.5">

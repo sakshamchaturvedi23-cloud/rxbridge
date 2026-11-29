@@ -38,6 +38,7 @@ import {
   Sparkles,
 } from "lucide-react";
 import Link from "next/link";
+import { useHistoryStatus } from "@/components/shared/history-provider";
 
 const BHOPAL_DEMO_COORDS = {
   lat: 23.2599,
@@ -165,6 +166,7 @@ const SAMPLE_DEMO_ITEMS: ExtractedMedicineItem[] = [
 
 export default function ReviewPage() {
   const router = useRouter();
+  const { historyStatus } = useHistoryStatus();
   const [confirmedPayload, setConfirmedPayload] = useState<ConfirmedMedicine[] | null>(null);
   const [excludedMedicines, setExcludedMedicines] = useState<ReviewHandoffRowInput[]>([]);
   const [isLocating, setIsLocating] = useState(false);
@@ -355,20 +357,67 @@ export default function ReviewPage() {
   };
 
   return (
-    <div className="min-h-screen bg-slate-50/60 py-8 px-4 sm:px-6 lg:px-8">
+    <div className="min-h-screen bg-[var(--bg-canvas)] py-8 px-4 sm:px-6 lg:px-8 text-[var(--text-primary)]">
       <div className="max-w-4xl mx-auto space-y-6">
         {/* Navigation Breadcrumb */}
         <div className="flex items-center justify-between">
           <Link
             href="/"
-            className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-500 hover:text-slate-800 transition-colors"
+            className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-400 hover:text-white transition-colors"
           >
             <ArrowLeft className="h-3.5 w-3.5" /> Back to Home
           </Link>
-          <span className="text-xs text-slate-400 flex items-center gap-1">
+          <span className="text-xs text-slate-500 flex items-center gap-1">
             <FileText className="h-3.5 w-3.5" /> Phase 2 Verification Stage
           </span>
         </div>
+
+        {/* Dynamic Patient History Status Notification */}
+        {historyStatus === "none" && (
+          <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-3.5 text-xs text-amber-200 flex items-center justify-between">
+            <div className="flex items-center gap-2.5">
+              <AlertTriangle className="h-4 w-4 shrink-0 text-amber-400" />
+              <span>
+                <strong>No Medical History Provided:</strong> Personalised allergy checks, condition safeguards, and contraindication analysis are disabled.
+              </span>
+            </div>
+            <Link
+              href="/onboarding"
+              className="text-emerald-400 underline ml-2 whitespace-nowrap text-xs font-semibold hover:text-emerald-300"
+            >
+              Add history
+            </Link>
+          </div>
+        )}
+        {historyStatus === "partial" && (
+          <div className="rounded-xl border border-sky-500/30 bg-sky-500/10 p-3.5 text-xs text-sky-200 flex items-center justify-between">
+            <div className="flex items-center gap-2.5">
+              <Sparkles className="h-4 w-4 shrink-0 text-sky-400" />
+              <span>
+                <strong>Partial Medical History:</strong> Preliminary allergy check active. Confirm unverified chronic conditions with your pharmacist.
+              </span>
+            </div>
+            <Link
+              href="/onboarding"
+              className="text-sky-300 underline ml-2 whitespace-nowrap text-xs font-semibold hover:text-white"
+            >
+              Update history
+            </Link>
+          </div>
+        )}
+        {historyStatus === "provided" && (
+          <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-3.5 text-xs text-emerald-200 flex items-center justify-between">
+            <div className="flex items-center gap-2.5">
+              <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400" />
+              <span>
+                <strong>Patient Medical History Active:</strong> Chronic condition safeguards (Diabetes, Hypertension, Thyroid) and Penicillin allergy screen active.
+              </span>
+            </div>
+            <span className="text-[10px] text-emerald-300 font-mono bg-emerald-500/20 px-2 py-0.5 rounded border border-emerald-500/30">
+              Verified History
+            </span>
+          </div>
+        )}
 
         {confirmedPayload ? (
           /* Success / Downstream Handoff Preview */

@@ -8,7 +8,7 @@
  * runs clinical OCR extraction, and hands off to /review.
  *
  * Owner: P1 (Patient UI Owner)
- * Branch: p3-implementation
+ * Branch: feat/rx-mock-2-integration
  */
 
 import React from "react";
@@ -18,37 +18,37 @@ import { PrescriptionUploadCard } from "@/components/patient/PrescriptionUploadC
 
 export default function UploadPage() {
   return (
-    <div className="min-h-screen bg-slate-50/60 py-8 px-4 sm:px-6 lg:px-8">
+    <div className="min-h-screen bg-[var(--bg-canvas)] py-8 px-4 sm:px-6 lg:px-8 text-[var(--text-primary)]">
       <div className="max-w-4xl mx-auto space-y-6">
         {/* Navigation Breadcrumb */}
         <div className="flex items-center justify-between">
           <Link
             href="/"
-            className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-500 hover:text-slate-800 transition-colors"
+            className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-400 hover:text-white transition-colors"
           >
             <ArrowLeft className="h-3.5 w-3.5" /> Back to Home
           </Link>
-          <span className="text-xs text-slate-400 flex items-center gap-1">
+          <span className="text-xs text-slate-500 flex items-center gap-1">
             <FileText className="h-3.5 w-3.5" /> Phase 1 Upload & Extraction
           </span>
         </div>
 
         {/* Step Progression Bar */}
         <div className="grid grid-cols-3 gap-2 text-center text-xs font-semibold pb-2">
-          <div className="rounded-xl border border-emerald-500 bg-emerald-50 p-2 text-emerald-800 flex items-center justify-center gap-1.5 shadow-2xs">
-            <span className="flex h-5 w-5 items-center justify-center rounded-full bg-emerald-600 text-white text-[10px] font-bold">
+          <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-2.5 text-emerald-300 flex items-center justify-center gap-1.5 shadow-2xs">
+            <span className="flex h-5 w-5 items-center justify-center rounded-full bg-emerald-400 text-[#07130f] text-[10px] font-bold">
               1
             </span>
             <span>Upload & OCR</span>
           </div>
-          <div className="rounded-xl border border-slate-200 bg-white p-2 text-slate-400 flex items-center justify-center gap-1.5">
-            <span className="flex h-5 w-5 items-center justify-center rounded-full bg-slate-200 text-slate-600 text-[10px] font-bold">
+          <div className="rounded-xl border border-white/[0.08] bg-[#11151c] p-2.5 text-slate-400 flex items-center justify-center gap-1.5">
+            <span className="flex h-5 w-5 items-center justify-center rounded-full bg-slate-800 text-slate-300 text-[10px] font-bold">
               2
             </span>
             <span>Clinical Review</span>
           </div>
-          <div className="rounded-xl border border-slate-200 bg-white p-2 text-slate-400 flex items-center justify-center gap-1.5">
-            <span className="flex h-5 w-5 items-center justify-center rounded-full bg-slate-200 text-slate-600 text-[10px] font-bold">
+          <div className="rounded-xl border border-white/[0.08] bg-[#11151c] p-2.5 text-slate-400 flex items-center justify-center gap-1.5">
+            <span className="flex h-5 w-5 items-center justify-center rounded-full bg-slate-800 text-slate-300 text-[10px] font-bold">
               3
             </span>
             <span>Pharmacy Plans</span>
