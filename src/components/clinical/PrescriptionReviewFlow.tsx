@@ -16,7 +16,7 @@
  * Branch: p2-ai-data
  */
 
-import React, { useRef, useState, useMemo } from "react";
+import React, { useRef, useState, useMemo, useCallback, useEffect } from "react";
 import {
   Plus,
   Search,
@@ -73,22 +73,29 @@ export function PrescriptionReviewFlow({
         }
       );
 
+      const topSuggestion = [...(item.suggestions ?? [])].sort(
+        (a, b) => b.similarity - a.similarity
+      )[0];
+      const selectedSuggestion = topSuggestion && isValidMedicineUuid(topSuggestion.medicine_id)
+        ? topSuggestion
+        : null;
+
       return {
         temp_id: item.temp_id || `rx_item_${index}`,
         source: "ocr",
         raw_text: item.raw_text,
-        match_status: item.match_status || "needs_selection",
+        match_status: item.match_status || (selectedSuggestion ? "auto_matched" : "needs_selection"),
         dose: item.dose,
         duration: item.duration,
         suggestions: item.suggestions,
 
-        matched_medicine_id: isValidMedicineUuid(item.matched_medicine_id)
+        matched_medicine_id: selectedSuggestion?.medicine_id ?? (isValidMedicineUuid(item.matched_medicine_id)
           ? item.matched_medicine_id
-          : null,
-        brand_name: item.brand_name || item.raw_text,
-        composition_display: item.composition_display,
+          : null),
+        brand_name: selectedSuggestion?.brand_name ?? (item.brand_name || item.raw_text),
+        composition_display: selectedSuggestion?.composition_display ?? item.composition_display,
         composition_key: item.composition_key,
-        mrp: 0, // Will be hydrated on confirm
+        mrp: 0, // Pre-selected catalog matches hydrate immediately without auto-confirming
         is_jan_aushadhi: false,
         is_nti: isNti,
         is_schedule_h: isScheduleH,
@@ -112,6 +119,7 @@ export function PrescriptionReviewFlow({
   const hydrationSeqRef = useRef<Record<string, number>>({});
   const safetySeqRef = useRef(0);
   const typeaheadAbortRef = useRef<AbortController | null>(null);
+  const autoHydrationStartedRef = useRef(new Set<string>());
 
   // State for top "+ Add Medicine" type-ahead search
   const [isAddingMedicine, setIsAddingMedicine] = useState(false);
@@ -122,7 +130,7 @@ export function PrescriptionReviewFlow({
   const [hasSearchedTypeahead, setHasSearchedTypeahead] = useState(false);
 
   // Evaluate clinical safety across active rows via POST /api/safety (graceful offline/unauth fallback)
-  const refreshPrescriptionSafety = async (snapshotRows: ReviewRowState[]) => {
+  const refreshPrescriptionSafety = useCallback(async (snapshotRows: ReviewRowState[]) => {
     const validRows = snapshotRows.filter((r) => r.brand_name.trim().length > 0);
     if (validRows.length === 0) return;
 
@@ -160,12 +168,13 @@ export function PrescriptionReviewFlow({
     if (safetySeqRef.current !== mySeq) return;
     const localReport = evaluatePrescriptionSafety(safetyInputs, {});
     setRows((prev) => mergeSafetyEvaluationIntoRows(prev, localReport.items));
-  };
+  }, []);
 
   // Hydrate authoritative catalog metadata + alternatives + safety flags before finalizing confirmation
-  const hydrateAndConfirmRow = async (
+  const hydrateAndConfirmRow = useCallback(async (
     candidateRow: ReviewRowState,
-    medicineId: string
+    medicineId: string,
+    confirmAfterHydration = true
   ) => {
     const rowId = candidateRow.temp_id;
     const mySeq = (hydrationSeqRef.current[rowId] ?? 0) + 1;
@@ -262,7 +271,7 @@ export function PrescriptionReviewFlow({
             alternativesLoading: false,
             isHydrating: false,
             hydrationError: null,
-            isConfirmed: true,
+            isConfirmed: confirmAfterHydration,
             pack_count: computedPackCount,
             needs_pharmacist_verification: needsVerification,
           };
@@ -286,7 +295,21 @@ export function PrescriptionReviewFlow({
         prev.map((r) => (r.temp_id === rowId ? { ...r, ...failurePatch } : r))
       );
     }
-  };
+  }, [refreshPrescriptionSafety]);
+
+  useEffect(() => {
+    rows.forEach((row) => {
+      if (
+        !row.isConfirmed &&
+        !row.isHydrating &&
+        isValidMedicineUuid(row.matched_medicine_id) &&
+        !autoHydrationStartedRef.current.has(row.temp_id)
+      ) {
+        autoHydrationStartedRef.current.add(row.temp_id);
+        void hydrateAndConfirmRow(row, row.matched_medicine_id, false);
+      }
+    });
+  }, [rows, hydrateAndConfirmRow]);
 
   // Row Confirmation Action
   const handleConfirmRow = (confirmedRow: ReviewRowState) => {
@@ -499,6 +522,11 @@ export function PrescriptionReviewFlow({
   );
 
   const canProceedToPlan = allConfirmed && readyCatalogMedicines.length > 0;
+  const hasUnpricedCatalogRows = rows.some(
+    (row) =>
+      isValidMedicineUuid(row.matched_medicine_id) &&
+      (row.isHydrating || Number(row.mrp) <= 0)
+  );
 
   // Compute Total MRP and Total Savings
   const { totalOriginalMrp, totalFinalMrp, totalSavings } = useMemo(() => {
@@ -725,7 +753,9 @@ export function PrescriptionReviewFlow({
               <div className="text-xs text-slate-500">Estimated Total Order Value:</div>
               <div className="flex items-baseline gap-2 mt-0.5">
                 <span className="text-2xl font-black text-slate-900">
-                  ₹{totalFinalMrp.toFixed(2)}
+                  {hasUnpricedCatalogRows
+                    ? "Pricing unavailable"
+                    : `₹${totalFinalMrp.toFixed(2)}`}
                 </span>
                 {totalSavings > 0 && (
                   <span className="text-xs font-semibold text-slate-400 line-through">
