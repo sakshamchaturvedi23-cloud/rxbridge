@@ -171,10 +171,17 @@ async function seedBhopalInventory() {
   console.log(`📦 Preparing inventory across ${allMeds.length} distinct catalog medicines.`);
 
   // 3. Query existing inventory to avoid duplicates
-  const { data: existingInv } = await supabase
+  const shopIds = shopRecords.map((s) => s.id);
+  const { data: existingInv, error: existingInvErr } = await supabase
     .from("shop_inventory")
     .select("shop_id, medicine_id")
-    .eq("is_archived", false);
+    .eq("is_archived", false)
+    .in("shop_id", shopIds)
+    .limit(10000);
+
+  if (existingInvErr) {
+    throw new Error(`Failed to load existing inventory: ${existingInvErr.message}`);
+  }
 
   const existingSet = new Set(
     (existingInv || []).map((row) => `${row.shop_id}:${row.medicine_id}`)
@@ -244,6 +251,20 @@ async function seedBhopalInventory() {
     const { error: invErr } = await supabase.from("shop_inventory").insert(batch);
 
     if (invErr) {
+      if (invErr.code === "23505" || invErr.message.includes("shop_inventory_active_catalog_uidx")) {
+        for (const row of batch) {
+          const { error: singleErr } = await supabase.from("shop_inventory").insert(row);
+          if (!singleErr) {
+            insertedTotal += 1;
+          } else if (
+            singleErr.code !== "23505" &&
+            !singleErr.message.includes("shop_inventory_active_catalog_uidx")
+          ) {
+            throw new Error(`Failed to insert inventory row: ${singleErr.message}`);
+          }
+        }
+        continue;
+      }
       throw new Error(`Failed to insert inventory batch ${i / BATCH_SIZE}: ${invErr.message}`);
     }
     insertedTotal += batch.length;
