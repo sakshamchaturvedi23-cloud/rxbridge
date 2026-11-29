@@ -7,7 +7,6 @@ import {
   MapPin,
   ShieldCheck,
   Sparkles,
-  UploadCloud,
   FileText,
 } from "lucide-react";
 import { Brand } from "@/components/shared/brand";
@@ -15,9 +14,9 @@ import { Brand } from "@/components/shared/brand";
 const steps = [
   {
     number: "01",
-    title: "Upload prescription",
+    title: "Get started securely",
     description:
-      "Add a clear photo or PDF of your prescription. Check the medicines we read before moving on.",
+      "Log in to your account to access prescription tools and continue with your care journey.",
     icon: ArrowDownRight,
   },
   {
@@ -90,13 +89,6 @@ export default function HomePage() {
               Get started <ArrowRight className="size-4" />
             </Link>
             <Link
-              href="/upload"
-              className="inline-flex h-12 items-center gap-2 rounded-xl border border-white/[0.1] bg-white/[0.04] px-4 text-sm font-semibold text-slate-200 transition hover:bg-white/[0.08]"
-            >
-              <UploadCloud className="size-4 text-emerald-400" /> Upload
-              Prescription
-            </Link>
-            <Link
               href="/review"
               className="inline-flex h-12 items-center gap-2 rounded-xl border border-white/[0.08] bg-transparent px-4 text-sm font-medium text-slate-400 transition hover:text-white"
             >
@@ -105,7 +97,7 @@ export default function HomePage() {
           </div>
           <div className="mt-4 flex items-center gap-2 text-xs text-slate-500">
             <Check className="size-3.5 text-emerald-400" />
-            <span>No account required for instant clinical demo</span>
+            <span>Sample demo is open; prescription tools require login</span>
           </div>
           <div className="mt-12 flex items-center gap-3 border-t border-white/[0.07] pt-5">
             <div className="flex -space-x-2" aria-hidden="true">
