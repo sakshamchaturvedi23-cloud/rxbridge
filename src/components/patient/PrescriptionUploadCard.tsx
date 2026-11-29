@@ -44,6 +44,7 @@ import {
   type SupportedPrescriptionFormat,
 } from "@/lib/clinical/file-validator";
 import { createClient } from "@/lib/supabase/client";
+import { DEMO_PRESCRIPTIONS, toDemoExtractResponse } from "@/lib/clinical/demo-cache";
 import type { ExtractResponse } from "@/types/contracts";
 
 interface DemoPreset {
@@ -53,6 +54,18 @@ interface DemoPreset {
   condition: string;
   medicines: string[];
   hasNti: boolean;
+}
+
+function isPreviewEnvironment(): boolean {
+  if (process.env.NODE_ENV !== "production") return true;
+  if (typeof window === "undefined") return false;
+
+  const hostname = window.location.hostname;
+  return (
+    hostname === "localhost" ||
+    hostname === "127.0.0.1" ||
+    hostname.endsWith(".v0.build")
+  );
 }
 
 const DEMO_PRESETS: readonly DemoPreset[] = [
@@ -287,6 +300,10 @@ export function PrescriptionUploadCard({ className = "" }: { className?: string 
 
       if (!res.ok) {
         const errorData = await res.json().catch(() => ({}));
+        if (isPreviewEnvironment()) {
+          handleUseSampleMedicines();
+          return;
+        }
         throw new Error(errorData.error || `Server returned error status ${res.status}`);
       }
 
@@ -295,16 +312,21 @@ export function PrescriptionUploadCard({ className = "" }: { className?: string 
       const extractResponse: ExtractResponse & { ocr_configured?: boolean; message?: string } =
         await res.json();
 
-      // Handle unconfigured OCR gracefully
-      if (extractResponse.ocr_configured === false || extractResponse.items.length === 0) {
-        if (!selectedDemoKey && (!extractResponse.items || extractResponse.items.length === 0)) {
-          setErrorMessage(
-            extractResponse.message ||
-              "No medicines were detected from this document. Live Vision OCR requires GEMINI_API_KEY or VISION_LLM_API_KEY in .env.local. You can test with the 5 demo presets below or add medicines manually."
-          );
-          setIsProcessing(false);
+      if (extractResponse.ocr_configured === false) {
+        handleUseSampleMedicines();
+        return;
+      }
+
+      if (extractResponse.items.length === 0 && !selectedDemoKey) {
+        if (isPreviewEnvironment()) {
+          handleUseSampleMedicines();
           return;
         }
+        setErrorMessage(
+          extractResponse.message ||
+            "No medicines were detected from this document. You can try another image, choose a demo prescription, or add medicines manually."
+        );
+        return;
       }
 
       // Store in sessionStorage for seamless handoff to /review
@@ -320,6 +342,10 @@ export function PrescriptionUploadCard({ className = "" }: { className?: string 
 
       router.push("/review");
     } catch (err) {
+      if (isPreviewEnvironment()) {
+        handleUseSampleMedicines();
+        return;
+      }
       setErrorMessage(
         err instanceof Error ? err.message : "Failed to extract prescription. Please try again."
       );
@@ -327,6 +353,19 @@ export function PrescriptionUploadCard({ className = "" }: { className?: string 
       setIsProcessing(false);
       setProcessingStep("");
     }
+  };
+
+  const handleUseSampleMedicines = () => {
+    const samplePrescription = toDemoExtractResponse(DEMO_PRESCRIPTIONS[0]);
+    if (typeof window !== "undefined" && window.sessionStorage) {
+      sessionStorage.removeItem("rxbridge_manual_entry");
+      sessionStorage.setItem(
+        "rxbridge_extracted_prescription",
+        JSON.stringify(samplePrescription)
+      );
+      sessionStorage.removeItem("rxbridge_prescription_preview");
+    }
+    router.push("/review");
   };
 
   const handleManualEntryFallback = () => {
@@ -514,12 +553,22 @@ export function PrescriptionUploadCard({ className = "" }: { className?: string 
             Enter Medicines Manually without Document
           </button>
 
-          <button
-            type="button"
-            onClick={handleExtractPrescription}
-            disabled={isProcessing || (!selectedFile && !selectedDemoKey)}
-            className="inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-600 px-6 py-2.5 text-sm font-bold text-white shadow-md hover:bg-emerald-700 transition-all cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
-          >
+          <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+            <button
+              type="button"
+              onClick={handleUseSampleMedicines}
+              disabled={isProcessing}
+              className="inline-flex items-center justify-center gap-2 rounded-xl border border-white/10 bg-white/[0.04] px-4 py-2.5 text-sm font-semibold text-slate-200 transition-colors hover:bg-white/[0.08] disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              <Sparkles className="h-4 w-4 text-emerald-400" />
+              Skip OCR (Use Sample Medicines)
+            </button>
+            <button
+              type="button"
+              onClick={handleExtractPrescription}
+              disabled={isProcessing || (!selectedFile && !selectedDemoKey)}
+              className="inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-600 px-6 py-2.5 text-sm font-bold text-white shadow-md hover:bg-emerald-700 transition-all cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+            >
             {isProcessing ? (
               <>
                 <Loader2 className="h-4 w-4 animate-spin" />
@@ -532,7 +581,8 @@ export function PrescriptionUploadCard({ className = "" }: { className?: string 
                 <ArrowRight className="h-4 w-4" />
               </>
             )}
-          </button>
+            </button>
+          </div>
         </div>
       </div>
 

@@ -36,6 +36,7 @@ import {
   UploadCloud,
   Eye,
   Sparkles,
+  X,
 } from "lucide-react";
 import Link from "next/link";
 import { useHistoryStatus } from "@/components/shared/history-provider";
@@ -177,6 +178,7 @@ export default function ReviewPage() {
   const [extractedPrescription, setExtractedPrescription] = useState<ExtractResponse | null>(null);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [showDocumentPreview, setShowDocumentPreview] = useState(false);
+  const [showDocumentWarnings, setShowDocumentWarnings] = useState(true);
   const [activeItems, setActiveItems] = useState<ExtractedMedicineItem[]>(SAMPLE_DEMO_ITEMS);
 
   const isMountedRef = useRef(true);
@@ -679,22 +681,37 @@ export default function ReviewPage() {
                   </div>
                 )}
 
-                {/* Trust Checks status */}
-                <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-600">
-                  <span className="font-semibold text-slate-500">Document Checks:</span>
-                  <span className="rounded bg-slate-100 px-2 py-0.5 text-slate-700">
-                    {extractedPrescription.trust_checks.date_valid === true
-                      ? "✓ Date within 6 months (OCR check)"
-                      : extractedPrescription.trust_checks.date_valid === false
-                        ? "⚠ Expired prescription date"
-                        : "Date unconfirmed"}
-                  </span>
-                  <span className="rounded bg-slate-100 px-2 py-0.5 text-slate-700">
-                    {extractedPrescription.trust_checks.is_duplicate
-                      ? "⚠ Duplicate prescription record"
-                      : "✓ Unique prescription record"}
-                  </span>
-                </div>
+                {showDocumentWarnings && (
+                  <div className="flex items-start justify-between gap-3 rounded-lg border border-amber-200 bg-amber-50/70 px-3 py-2">
+                    <details className="min-w-0 text-xs text-amber-950">
+                      <summary className="cursor-pointer font-semibold">
+                        {extractedPrescription.trust_checks.date_valid === false || extractedPrescription.trust_checks.is_duplicate
+                          ? "Review document status"
+                          : extractedPrescription.trust_checks.date_valid === true
+                            ? "Document checks complete"
+                            : "Document date unconfirmed"}
+                      </summary>
+                      <p className="mt-1 text-amber-800">
+                        {extractedPrescription.trust_checks.date_valid === false
+                          ? "Prescription date may be expired. "
+                          : extractedPrescription.trust_checks.date_valid === true
+                            ? "Date is within 6 months (OCR check). "
+                            : "Prescription date could not be confirmed. "}
+                        {extractedPrescription.trust_checks.is_duplicate
+                          ? "This may be a duplicate prescription record."
+                          : "No duplicate prescription record detected."}
+                      </p>
+                    </details>
+                    <button
+                      type="button"
+                      onClick={() => setShowDocumentWarnings(false)}
+                      aria-label="Dismiss document status"
+                      className="shrink-0 rounded p-1 text-amber-800 hover:bg-amber-100"
+                    >
+                      <X className="size-4" />
+                    </button>
+                  </div>
+                )}
               </div>
             ) : (
               /* Sample Demo Notification with Upload CTA */

@@ -26,7 +26,6 @@ import {
   ShieldAlert,
   Trash2,
   RefreshCw,
-  Edit2,
   Building2,
 } from "lucide-react";
 import type {
@@ -349,59 +348,23 @@ export function MedicineReviewRow({
                     Qty unconfirmed • Needs Pharmacist Verification
                   </span>
                 )}
-                {row.mrp > 0 && (
+                {row.mrp > 0 ? (
                   <span className="font-semibold text-slate-900">
-                    MRP: ₹{((row.mrp || 0) * (row.pack_count || 1)).toFixed(2)}
+                    MRP: ₹{(row.mrp * (row.pack_count || 1)).toFixed(2)}
                     {row.pack_count && row.pack_count > 1 ? (
                       <span className="text-[10px] font-normal text-slate-500 ml-1">
                         (₹{row.mrp.toFixed(2)} / pack)
                       </span>
                     ) : null}
                   </span>
-                )}
+                ) : row.matched_medicine_id ? (
+                  <span className="text-xs font-medium text-amber-700">
+                    {row.isHydrating ? "Checking price…" : "Price unavailable"}
+                  </span>
+                ) : null}
               </div>
 
-              {/* OCR source hint */}
-              {row.source === "ocr" && row.raw_text && (
-                <p className="mt-1 text-xs text-slate-400">
-                  Prescription text:{" "}
-                  <span className="italic font-mono text-slate-500">
-                    &ldquo;{row.raw_text}&rdquo;
-                  </span>
-                </p>
-              )}
 
-              {/* Quantity and dosage correction input when unconfirmed */}
-              {!row.isConfirmed && onUpdateMedicine && (
-                <div className="flex flex-wrap items-center gap-2 mt-2 pt-2 border-t border-slate-100 text-xs">
-                  <span className="text-slate-500 font-medium">Qty:</span>
-                  <input
-                    type="number"
-                    min="1"
-                    value={row.quantity ?? ""}
-                    placeholder="e.g. 30"
-                    onChange={(e) => {
-                      const val = e.target.value ? parseInt(e.target.value, 10) : null;
-                      onUpdateMedicine(row.temp_id, {
-                        quantity: val,
-                        pack_count: undefined,
-                        needs_pharmacist_verification: true,
-                      });
-                    }}
-                    className="w-16 rounded border border-slate-300 px-2 py-1 text-xs text-slate-800 focus:border-sky-500 focus:outline-hidden"
-                  />
-                  <span className="text-slate-500 font-medium">Dose/Instructions:</span>
-                  <input
-                    type="text"
-                    value={row.dose ?? ""}
-                    placeholder="e.g. 1 tab OD x 30 days"
-                    onChange={(e) => {
-                      onUpdateMedicine(row.temp_id, { dose: e.target.value });
-                    }}
-                    className="flex-1 min-w-[140px] rounded border border-slate-300 px-2 py-1 text-xs text-slate-800 focus:border-sky-500 focus:outline-hidden"
-                  />
-                </div>
-              )}
             </div>
           </div>
 
@@ -411,10 +374,10 @@ export function MedicineReviewRow({
               <button
                 type="button"
                 onClick={() => onUnconfirmRow(row.temp_id)}
-                className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-50 transition-colors"
-                title="Re-verify or change medicine"
+                className="inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 transition-colors"
+                title="Unconfirm this medicine"
               >
-                <Edit2 className="h-3 w-3" /> Change
+                <CheckCircle2 className="h-3 w-3" /> Confirmed
               </button>
             ) : (
               <button
@@ -482,6 +445,52 @@ export function MedicineReviewRow({
             })}
           </div>
         )}
+
+        <details className="mt-3 rounded-xl border border-slate-200 bg-white">
+          <summary className="cursor-pointer list-none px-4 py-3 text-sm font-semibold text-slate-700 marker:hidden">
+            Edit details &amp; generics
+            <span className="ml-2 text-xs font-normal text-slate-500">
+              {" · "}Change match, dosage, or compare alternatives
+            </span>
+          </summary>
+          <div className="border-t border-slate-100 px-4 py-4">
+            {row.source === "ocr" && row.raw_text && (
+              <p className="mb-3 text-xs text-slate-500">
+                Prescription text: <span className="font-mono italic">&ldquo;{row.raw_text}&rdquo;</span>
+              </p>
+            )}
+            {!row.isConfirmed && onUpdateMedicine && (
+              <div className="mb-4 grid grid-cols-1 gap-3 rounded-lg bg-slate-50 p-3 sm:grid-cols-3">
+                <label className="flex flex-col gap-1 text-xs font-medium text-slate-600">
+                  Quantity
+                  <input
+                    type="number"
+                    min="1"
+                    value={row.quantity ?? ""}
+                    placeholder="e.g. 30"
+                    onChange={(e) => {
+                      const val = e.target.value ? parseInt(e.target.value, 10) : null;
+                      onUpdateMedicine(row.temp_id, {
+                        quantity: val,
+                        pack_count: undefined,
+                        needs_pharmacist_verification: true,
+                      });
+                    }}
+                    className="rounded-md border border-slate-300 bg-white px-2 py-1.5 text-xs text-slate-800 focus:border-sky-500 focus:outline-hidden"
+                  />
+                </label>
+                <label className="flex flex-col gap-1 text-xs font-medium text-slate-600 sm:col-span-2">
+                  Dose &amp; instructions
+                  <input
+                    type="text"
+                    value={row.dose ?? ""}
+                    placeholder="e.g. 1 tablet once daily"
+                    onChange={(e) => onUpdateMedicine(row.temp_id, { dose: e.target.value })}
+                    className="rounded-md border border-slate-300 bg-white px-2 py-1.5 text-xs text-slate-800 focus:border-sky-500 focus:outline-hidden"
+                  />
+                </label>
+              </div>
+            )}
 
         {/* ----------------- State A: UNCONFIRMED Resolution Flow ----------------- */}
         {!row.isConfirmed && (
@@ -677,9 +686,8 @@ export function MedicineReviewRow({
                 Cheaper same-salt alternatives & Jan Aushadhi generic options will unlock once this medicine is confirmed.
               </span>
             </div>
-          </div>
-        )}
-      </div>
+        </div>
+      )}
 
       {/* ----------------- State B: CONFIRMED Alternatives Flow ----------------- */}
       {row.isConfirmed && (
@@ -899,6 +907,9 @@ export function MedicineReviewRow({
           )}
         </div>
       )}
+          </div>
+        </details>
+      </div>
     </div>
   );
 }
